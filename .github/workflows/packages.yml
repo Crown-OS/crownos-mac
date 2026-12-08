@@ -91,11 +91,11 @@ jobs:
         run: |
           cache=$RUNNER_TEMP/cache
           [ "$RUNNER_ENVIRONMENT" = self-hosted ] && cache=$RUNNER_WORKSPACE/cargo-cache
-          mkdir -p out/packages "$cache"
+          mkdir -p out/packages "$cache/pacman-pkg"
           docker run --rm --privileged \
             -e GITHUB_RUN_NUMBER -e GITHUB_ACTIONS -e CARGO_BUILD_JOBS=8 \
             -e CARGO_TARGET_DIR=/cache/target -e CARGO_HOME=/cache/cargo-home -e RUSTUP_HOME=/cache/rustup \
-            -v "$PWD:/src" -v "$RUNNER_TEMP/crownos:/crownos" -v "$cache:/cache" \
+            -v "$PWD:/src" -v "$RUNNER_TEMP/crownos:/crownos" -v "$cache:/cache" -v "$cache/pacman-pkg:/var/cache/pacman/pkg" \
             aurora-root /bin/bash -euo pipefail -c '
               /src/scripts/prepare-build-root /crownos
               /src/scripts/build-crownos /crownos /src/out/packages

@@ -15,9 +15,20 @@ pacman-key --init
 pacman-key --populate
 # The kernel and boot chain stay as Aurora shipped them; the first boot keeps
 # them too (scripts/collect-runtime), so both see the same libraries.
-pacman -Syu --noconfirm --ignore "${HOLD_PACKAGES// /,}"
+# A mirror that stalls for 10 seconds fails the whole download by default;
+# wait it out instead, and retry a failed transaction.
+pacman_retry() {
+    local attempt
+    for attempt in 1 2 3; do
+        pacman --disable-download-timeout "$@" && return 0
+        log "pacman failed (attempt $attempt of 3)"
+        sleep 15
+    done
+    return 1
+}
+pacman_retry -Syu --noconfirm --ignore "${HOLD_PACKAGES// /,}"
 mapfile -t packages < <(read_list "$root_dir/config/build-packages.list")
-pacman -S --noconfirm --needed "${packages[@]}"
+pacman_retry -S --noconfirm --needed "${packages[@]}"
 
 export RUSTUP_HOME=${RUSTUP_HOME:-/var/cache/rustup} CARGO_HOME=${CARGO_HOME:-/var/cache/cargo-home}
 toolchain=$(sed -nE 's/^channel *= *"([^"]+)".*/\1/p' "$workspace/rust-toolchain.toml" 2>/dev/null || true)
