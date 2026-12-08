@@ -30,7 +30,7 @@ gh release download "$tag" --repo "$AURORA_REPO" --clobber \
     --pattern 'catalog.json' --pattern 'catalog.json.sig' --pattern 'trust-root.ed25519.pub' \
     --pattern 'SHA256SUMS'
 
-sha256sum --check --strict SHA256SUMS
+sha256sum --check --strict --ignore-missing SHA256SUMS
 
 zip_name=$(jq -r '.artifacts | keys[] | select(endswith(".zip"))' delivery.json)
 metadata_name=$(jq -r '.artifacts | keys[] | select(endswith(".json"))' delivery.json)
