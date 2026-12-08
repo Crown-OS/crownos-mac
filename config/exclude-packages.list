@@ -1,0 +1,8 @@
+# Packages of crownos-iso/packages/desktop.list that are not installed on a
+# Mac. Aurora ships the Apple GPU drivers (mesa-aurora, vulkan-aurora) and its
+# own boot chain, so the x86 drivers and boot loader stay out.
+mesa
+vulkan-intel
+vulkan-radeon
+vulkan-nouveau
+refind

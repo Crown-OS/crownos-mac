@@ -1,0 +1,101 @@
+# Action 2: compiles the CrownOS workspace (Crown-OS/crownos at main, every
+# submodule, the launcher included) for aarch64, inside the root filesystem of
+# the newest Aurora Alarm image, and publishes one pacman package per component
+# plus crownos-base. Release "packages" always holds the newest build (it is
+# also the [crownos] update repository of installed Macs); packages-<run id>
+# keeps each build. Both are prereleases, so neither becomes "latest".
+name: CrownOS packages
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 3 * * *'
+  repository_dispatch:
+    types: [crownos-updated]
+  push:
+    branches: [main]
+    paths:
+      - config/**
+      - scripts/build-crownos*
+      - scripts/prepare-build-root
+      - scripts/export-root
+      - .github/workflows/packages.yml
+
+permissions:
+  contents: write
+
+concurrency:
+  group: packages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 340
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Host tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y btrfs-progs jq unzip python3-cryptography
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache
+          df -h /
+
+      - name: Download the newest Aurora image
+        run: scripts/fetch-aurora "$RUNNER_TEMP/aurora"
+
+      - name: Import its root filesystem
+        run: |
+          sudo scripts/export-root "$RUNNER_TEMP/aurora/aurora.env" aurora-root
+          rm -f "$RUNNER_TEMP"/aurora/*.zip
+
+      - name: Check out the CrownOS workspace
+        run: |
+          source config/crownos-mac.env
+          git clone --branch "$CROWNOS_WORKSPACE_REF" --depth 1 --recurse-submodules --shallow-submodules \
+            "$CROWNOS_WORKSPACE" "$RUNNER_TEMP/crownos"
+          git -C "$RUNNER_TEMP/crownos" submodule status | tee "$RUNNER_TEMP/crownos-submodules.txt"
+
+      - name: Cargo cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/cache
+          key: crownos-aarch64-${{ github.run_id }}
+          restore-keys: crownos-aarch64-
+
+      - name: Build CrownOS
+        run: |
+          mkdir -p out/packages "$RUNNER_TEMP/cache"
+          docker run --rm --privileged \
+            -e GITHUB_RUN_NUMBER -e GITHUB_ACTIONS \
+            -e CARGO_TARGET_DIR=/cache/target -e CARGO_HOME=/cache/cargo-home -e RUSTUP_HOME=/cache/rustup \
+            -v "$PWD:/src" -v "$RUNNER_TEMP/crownos:/crownos" -v "$RUNNER_TEMP/cache:/cache" \
+            aurora-root /bin/bash -euo pipefail -c '
+              /src/scripts/prepare-build-root /crownos
+              /src/scripts/build-crownos /crownos /src/out/packages
+              /src/scripts/build-crownos-base /crownos /src/out/packages
+              chmod -R a+rwX /cache /src/out'
+
+      - name: Publish
+        run: |
+          source config/crownos-mac.env
+          cp "$RUNNER_TEMP/crownos-submodules.txt" out/packages/
+          source "$RUNNER_TEMP/aurora/aurora.env"
+          notes="CrownOS for Macs, aarch64 packages from $CROWNOS_WORKSPACE@$CROWNOS_WORKSPACE_REF, built against Aurora $AURORA_TAG."
+          [ -f out/packages/failed-components.txt ] &&
+            notes+=$'\n\nNot built: '"$(paste -sd' ' out/packages/failed-components.txt)"
+          tag="packages-$GITHUB_RUN_ID"
+          gh release create "$tag" --prerelease --title "CrownOS packages $GITHUB_RUN_ID" --notes "$notes" \
+            out/packages/*
+          # The rolling update repository for installed Macs.
+          docker run --rm -v "$PWD/out/packages:/repo" aurora-root \
+            /bin/bash -c 'cd /repo && repo-add --quiet crownos.db.tar.gz *.pkg.tar.*'
+          gh release view packages >/dev/null 2>&1 ||
+            gh release create packages --prerelease --title "CrownOS packages (newest)" --notes "Rolling [crownos] pacman repository."
+          gh release upload packages --clobber out/packages/*

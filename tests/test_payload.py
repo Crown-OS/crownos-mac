@@ -1,0 +1,112 @@
+"""Checks repack-payload.py and make-catalog.py on a small fake Aurora payload.
+
+Run: python3 -m unittest discover -s tests
+"""
+import base64
+import hashlib
+import importlib.util
+import json
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
+
+
+def load(name):
+    spec = importlib.util.spec_from_file_location(name.replace("-", "_"), SCRIPTS / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+repack = load("repack-payload")
+catalog = load("make-catalog")
+
+
+def fake_aurora(directory: Path) -> tuple[Path, Path, dict]:
+    aurora_zip = directory / "arch-minimal-build-1.zip"
+    with zipfile.ZipFile(aurora_zip, "w", compression=zipfile.ZIP_DEFLATED, allowZip64=True) as archive:
+        archive.writestr("aurora-volume.icns", b"icon")
+        archive.writestr("boot.img", b"boot" * 1000)
+        archive.writestr("esp/m1n1/boot.bin", b"m1n1")
+        archive.writestr("root.img", b"old root")
+    metadata = {"os_list": [{
+        "name": "Aurora Alarm (minimal)", "default_os_name": "Aurora Alarm",
+        "package": aurora_zip.name, "installation_profile": "arch-minimal", "layout_kind": "alarm-btrfs-v1",
+        "partitions": [
+            {"name": "EFI", "type": "EFI", "size": "536870912B", "source": "esp"},
+            {"name": "Boot", "type": "Linux", "size": "1073741824B", "image": "boot.img"},
+            {"name": "Root", "type": "Linux", "size": "8B", "image": "root.img", "expand": True},
+        ],
+    }]}
+    metadata_path = directory / "installer-data-arch-minimal.json"
+    metadata_path.write_text(json.dumps(metadata))
+    aurora_catalog = {
+        "schemaVersion": 5, "channel": "testing", "sequence": 1, "issuedAt": "2026-01-01T00:00:00Z",
+        "installer": {"downloadURL": "https://example.invalid/aurora"},
+        "models": [
+            {"deviceIdentifier": "apple,j613", "status": "enabled", "installationProfile": "arch-minimal"},
+            {"deviceIdentifier": "apple,j000", "status": "disabled", "installationProfile": "arch-minimal"},
+        ],
+    }
+    return aurora_zip, metadata_path, aurora_catalog
+
+
+class PayloadTest(unittest.TestCase):
+    def test_repack_and_sign(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            aurora_zip, metadata_path, aurora_catalog = fake_aurora(directory)
+            new_root = directory / "root.img"
+            new_root.write_bytes(b"new root with crownos" * 100)
+            output = directory / "out"
+            repack.main(["--aurora-zip", str(aurora_zip), "--aurora-metadata", str(metadata_path),
+                         "--root-image", str(new_root), "--profile", "crownos-desktop",
+                         "--title", "CrownOS", "--release-id", "7", "--output", str(output)])
+
+            parts = sorted(output.glob("crownos-desktop-7.zip.part*"))
+            self.assertEqual(len(parts), 1)
+            joined = directory / "joined.zip"
+            joined.write_bytes(b"".join(part.read_bytes() for part in parts))
+            with zipfile.ZipFile(joined) as archive, zipfile.ZipFile(aurora_zip) as original:
+                self.assertEqual(archive.namelist(), original.namelist())
+                self.assertEqual(archive.read("root.img"), new_root.read_bytes())
+                for name in ("boot.img", "esp/m1n1/boot.bin", "aurora-volume.icns"):
+                    self.assertEqual(archive.read(name), original.read(name))
+
+            delivery = json.loads((output / "delivery.json").read_text())
+            self.assertEqual(delivery["artifacts"]["crownos-desktop-7.zip"]["sha256"],
+                             hashlib.sha256(joined.read_bytes()).hexdigest())
+            system = json.loads((output / "installer-data-crownos-desktop.json").read_text())["os_list"][0]
+            self.assertEqual(system["installation_profile"], "crownos-desktop")
+            self.assertEqual(system["package"], "crownos-desktop-7.zip")
+            self.assertEqual(system["layout_kind"], "alarm-btrfs-v1")
+            self.assertEqual(system["partitions"][2]["size"], f"{new_root.stat().st_size}B")
+
+            key_path = directory / "key"
+            key_path.write_bytes(bytes(range(32)))
+            aurora_catalog_path = directory / "catalog.json"
+            aurora_catalog_path.write_text(json.dumps(aurora_catalog))
+            signed = directory / "signed"
+            catalog.main(["--aurora-catalog", str(aurora_catalog_path), "--payload-dir", str(output),
+                          "--base-url", "https://example.invalid/download/image-7", "--profile", "crownos-desktop",
+                          "--key", str(key_path), "--output", str(signed)])
+            envelope = json.loads((signed / "catalog.signed.json").read_text())
+            document = base64.b64decode(envelope["catalog"])
+            Ed25519PublicKey.from_public_bytes((signed / "trust-root.ed25519.pub").read_bytes()).verify(
+                base64.b64decode(envelope["signature"]), document)
+            body = json.loads(document)
+            self.assertEqual(body["channel"], "testing")
+            self.assertEqual([model["deviceIdentifier"] for model in body["models"]], ["apple,j613"])
+            model = body["models"][0]
+            self.assertEqual(model["installationProfile"], "crownos-desktop")
+            self.assertEqual(model["payloadDigest"], "sha256:" + delivery["artifacts"]["crownos-desktop-7.zip"]["sha256"])
+            self.assertTrue(model["payloadArtifact"]["parts"][0]["sourceURL"].startswith("https://example.invalid/download/image-7/"))
+
+
+if __name__ == "__main__":
+    unittest.main()

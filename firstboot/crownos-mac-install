@@ -1,0 +1,181 @@
+#!/bin/bash
+# Installs CrownOS on the first start after Aurora's own first-boot setup
+# (disk encryption and the owner account). It asks nothing: it installs the
+# CrownOS packages that the image carries in /var/lib/crownos-mac/repo, with
+# no network, and shows the progress on a CrownOS splash. If it fails, the
+# system starts as plain Aurora and the next start tries again (three times).
+
+set -uo pipefail
+shopt -s nullglob
+
+readonly state_dir=/var/lib/crownos-mac
+readonly repo_dir=$state_dir/repo
+readonly run_dir=/run/crownos-mac
+readonly log_file=/var/log/crownos-mac-install.log
+readonly plymouth_conf=/etc/plymouth/plymouthd.conf
+readonly max_attempts=3
+
+exec >>"$log_file" 2>&1
+echo "=== $(date --iso-8601=seconds) crownos-mac-install"
+
+splash_running=0
+
+splash() {
+    ((splash_running)) && plymouth "$@" 2>/dev/null
+    return 0
+}
+
+status() {
+    echo "status: $1${2:+ | $2}"
+    splash display-message --text="$1${2:+|$2}"
+}
+
+progress() {
+    splash system-update --progress="$1"
+}
+
+start_splash() {
+    command -v plymouthd >/dev/null || return 0
+    mkdir -p "$run_dir" /etc/plymouth
+    if [[ -e $plymouth_conf ]]; then cp -- "$plymouth_conf" "$run_dir/plymouthd.conf.saved"; fi
+    printf '[Daemon]\nTheme=crownos-install\nShowDelay=0\n' >"$plymouth_conf"
+    plymouth quit 2>/dev/null
+    if plymouthd --mode=updates --attach-to-session --pid-file="$run_dir/plymouthd.pid" &&
+        plymouth show-splash; then
+        splash_running=1
+    fi
+    restore_plymouth_conf
+}
+
+restore_plymouth_conf() {
+    if [[ -e $run_dir/plymouthd.conf.saved ]]; then
+        mv -f -- "$run_dir/plymouthd.conf.saved" "$plymouth_conf"
+    else
+        rm -f -- "$plymouth_conf"
+    fi
+}
+
+stop_splash() {
+    splash quit
+    splash_running=0
+}
+
+write_pacman_conf() {
+    # Only the local repository: the image's other sync databases may be
+    # missing or older than its packages, and there is no network yet.
+    mkdir -p "$run_dir"
+    cat >"$run_dir/pacman.conf" <<EOF
+[options]
+Architecture = aarch64
+SigLevel = Required DatabaseOptional
+LocalFileSigLevel = Optional
+ParallelDownloads = 1
+
+[crownos-local]
+SigLevel = Optional TrustAll
+Server = file://$repo_dir
+EOF
+}
+
+local_pacman() {
+    pacman --config "$run_dir/pacman.conf" --noconfirm --noprogressbar \
+        --dbpath /var/lib/pacman --cachedir "$run_dir/cache" "$@"
+}
+
+install_packages() {
+    local total installed=0 line
+    mapfile -t wanted <"$repo_dir/install.list"
+    total=$(wc -l <"$repo_dir/closure.list")
+    ((total > 0)) || total=1
+    local_pacman -Sy || return 1
+    while IFS= read -r line; do
+        echo "$line"
+        case $line in
+        "installing "* | "upgrading "* | "reinstalling "*)
+            installed=$((installed + 1))
+            local name=${line#* }
+            name=${name%%...*}
+            progress $((10 + 75 * installed / total))
+            status "Installing CrownOS" "$name"
+            ;;
+        esac
+    done < <(local_pacman -S --needed "${wanted[@]}" 2>&1; echo "pacman-exit $?")
+    [[ $line == "pacman-exit 0" ]]
+}
+
+owner_account() {
+    getent group wheel | cut -d: -f4 | tr ',' '\n' | while read -r user; do
+        local uid
+        uid=$(id -u "$user" 2>/dev/null) || continue
+        if ((uid >= 1000 && uid < 60000)); then
+            echo "$user"
+            break
+        fi
+    done
+}
+
+configure_system() {
+    local owner
+    owner=$(owner_account)
+    if [[ -n $owner ]] && [[ -x /usr/bin/fish ]]; then
+        # Signing in on tty1 with fish opens the CrownOS desktop
+        # (crownos-base: /usr/share/fish/vendor_conf.d/crownos-desktop.fish).
+        usermod --shell /usr/bin/fish "$owner"
+    fi
+    systemctl preset-all --preset-mode=enable-only
+    if [[ -x /usr/lib/crownos/app-bundle ]]; then
+        /usr/lib/crownos/app-bundle sync || echo "warning: app-bundle sync failed"
+    fi
+    if [[ -e $repo_dir/pacman-crownos.conf ]] && ! grep -q '^\[crownos\]' /etc/pacman.conf; then
+        # Later CrownOS updates come from the CrownOS aarch64 repository.
+        printf '\n' >>/etc/pacman.conf
+        cat -- "$repo_dir/pacman-crownos.conf" >>/etc/pacman.conf
+    fi
+    systemctl daemon-reload
+}
+
+fail() {
+    echo "error: $1"
+    status "CrownOS could not be installed" "Aurora starts normally. See $log_file"
+    sleep 8
+    stop_splash
+    exit 0
+}
+
+main() {
+    [[ -e $state_dir/installed ]] && exit 0
+    [[ -e $repo_dir/install.list ]] || { echo "no CrownOS repository in $repo_dir"; exit 0; }
+
+    local attempts=0
+    [[ -e $state_dir/attempts ]] && attempts=$(<"$state_dir/attempts")
+    if ((attempts >= max_attempts)); then
+        echo "gave up after $attempts attempts"
+        exit 0
+    fi
+    echo $((attempts + 1)) >"$state_dir/attempts"
+
+    write_pacman_conf
+    if ! command -v plymouthd >/dev/null; then
+        { local_pacman -Sy && local_pacman -S --needed plymouth; } ||
+            echo "warning: no splash, plymouth did not install"
+    fi
+    start_splash
+    status "Installing CrownOS" "Getting ready"
+    progress 5
+
+    install_packages || fail "the package installation failed"
+    progress 88
+    status "Installing CrownOS" "Setting up the desktop"
+    configure_system || fail "the system setup failed"
+
+    progress 100
+    status "CrownOS is ready" "Sign in to start"
+    date --iso-8601=seconds >"$state_dir/installed"
+    rm -f -- "$state_dir/attempts"
+    # The packages are installed now; free the space they took.
+    find "$repo_dir" -mindepth 1 -delete
+    sleep 3
+    stop_splash
+}
+
+main "$@"

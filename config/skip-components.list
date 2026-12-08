@@ -1,0 +1,13 @@
+# Workspace submodules that are not compiled into Mac packages.
+# crownos-iso is built separately into crownos-base (scripts/build-crownos-base).
+crownos-iso
+# The x86 ISO's live installer; on a Mac the CrownOS Installer app installs.
+crownos-installer
+# Android-side code.
+crownos-android
+crownlink-android
+crownos-waydroid-hwc
+# Libraries and data only, no programs of their own.
+vendor
+scripts
+crownos-icon-theme

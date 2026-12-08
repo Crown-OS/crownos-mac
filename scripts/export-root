@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Imports the root filesystem of an Aurora payload as a Docker image, so the
+# CrownOS packages are built and resolved against exactly what the Mac runs.
+# Run as root.
+#
+#   export-root AURORA_ENV DOCKER_IMAGE_NAME
+
+set -euo pipefail
+source "$(dirname -- "${BASH_SOURCE[0]}")/lib.sh"
+require_tools unzip losetup mount docker tar
+
+aurora_env=$(realpath -- "${1:?usage: export-root AURORA_ENV DOCKER_IMAGE_NAME}")
+image_name=${2:?}
+[[ $(id -u) == 0 ]] || die "run as root"
+# shellcheck disable=SC1090
+source "$aurora_env"
+
+work=$(mktemp -d)
+loop=
+cleanup() {
+    mountpoint -q "$work/root" && umount "$work/root"
+    [[ -n $loop ]] && losetup -d "$loop"
+    rm -rf -- "$work"
+}
+trap cleanup EXIT
+
+unzip -q "$AURORA_ZIP" root.img -d "$work"
+loop=$(losetup --find --show --read-only "$work/root.img")
+mkdir -p "$work/root"
+mount -o ro,subvol=root "$loop" "$work/root"
+log "importing the Aurora root as $image_name"
+tar --numeric-owner --xattrs --acls -C "$work/root" -c . | docker import - "$image_name"

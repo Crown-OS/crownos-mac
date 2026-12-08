@@ -1,0 +1,24 @@
+[Unit]
+Description=Install CrownOS
+Documentation=https://github.com/Crown-OS/crownos-mac
+# Runs once Aurora's first-boot setup has encrypted the disk and made the
+# owner account, and before the login prompt, so the first sign-in opens the
+# CrownOS desktop.
+ConditionPathExists=!/var/lib/crownos-mac/installed
+ConditionPathExists=/var/lib/crownos-mac/repo/install.list
+ConditionPathExists=!/var/lib/aurora/firstboot/pending
+After=aurora-firstboot.service local-fs.target systemd-vconsole-setup.service plymouth-start.service
+Before=getty@tty1.service display-manager.service plymouth-quit.service plymouth-quit-wait.service
+RequiresMountsFor=/var/lib/crownos-mac
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/crownos-mac/crownos-mac-install
+TimeoutStartSec=infinity
+StandardInput=null
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

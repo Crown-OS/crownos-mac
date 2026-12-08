@@ -1,0 +1,127 @@
+# Action 1: puts the CrownOS layer on top of the newest Aurora Alarm image and
+# publishes it for the CrownOS Installer app.
+#
+# Aurora's image is not rebuilt. Only root.img gets the first-boot service, its
+# splash and a local pacman repository: the newest CrownOS packages (from
+# packages.yml) and what they need, resolved against this exact image. The
+# result is a release tagged image-<run id>, marked latest, holding the payload
+# parts, installer data and the catalog signed with the CrownOS catalog key.
+# The app reads releases/latest/download/catalog.signed.json.
+#
+# It runs every hour and does nothing unless Aurora published a new image or
+# packages.yml published new CrownOS packages since the last image.
+#
+# Secrets:
+#   CROWNOS_CATALOG_KEY  base64 raw Ed25519 seed (scripts/make-catalog-key.py)
+name: CrownOS image
+
+on:
+  workflow_dispatch:
+    inputs:
+      aurora-tag:
+        description: Aurora payload release to layer on (default the newest)
+        required: false
+      force:
+        description: Build even if nothing changed
+        type: boolean
+        default: false
+  schedule:
+    - cron: '41 * * * *'
+  workflow_run:
+    workflows: [CrownOS packages]
+    types: [completed]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: image
+  cancel-in-progress: false
+
+jobs:
+  image:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 180
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Is there anything new?
+        id: inputs
+        run: |
+          source config/crownos-mac.env
+          aurora_tag='${{ inputs.aurora-tag }}'
+          if [ -z "$aurora_tag" ]; then
+            aurora_tag=$(gh release list --repo "$AURORA_REPO" --limit 100 --json tagName,createdAt,isDraft \
+              --jq "[.[] | select(.isDraft | not) | select(.tagName | startswith(\"payload-$AURORA_PROFILE-\"))]
+                    | sort_by(.createdAt) | last | .tagName // empty")
+          fi
+          packages_tag=$(gh release list --limit 100 --json tagName,createdAt \
+            --jq '[.[] | select(.tagName | startswith("packages-"))] | sort_by(.createdAt) | last | .tagName // empty')
+          [ -n "$aurora_tag" ] || { echo "::error::no Aurora payload release"; exit 1; }
+          [ -n "$packages_tag" ] || { echo "::notice::no CrownOS packages yet; run packages.yml"; echo "build=false" >>"$GITHUB_OUTPUT"; exit 0; }
+          stamp="aurora=$aurora_tag packages=$packages_tag"
+          last=$(gh release view --json body --jq .body 2>/dev/null | sed -n 's/^Inputs: //p' || true)
+          build=true
+          if [ "$stamp" = "$last" ] && [ '${{ inputs.force }}' != 'true' ]; then build=false; fi
+          echo "$stamp (last image: ${last:-none}) -> build=$build"
+          { echo "build=$build"; echo "aurora_tag=$aurora_tag"; echo "packages_tag=$packages_tag"; echo "stamp=$stamp"; } >>"$GITHUB_OUTPUT"
+
+      - name: Host tools
+        if: steps.inputs.outputs.build == 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y btrfs-progs jq unzip python3-cryptography
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache
+
+      - name: Download the Aurora image and the CrownOS packages
+        if: steps.inputs.outputs.build == 'true'
+        run: |
+          scripts/fetch-aurora "$RUNNER_TEMP/aurora" '${{ steps.inputs.outputs.aurora_tag }}'
+          mkdir -p "$RUNNER_TEMP/packages"
+          gh release download '${{ steps.inputs.outputs.packages_tag }}' --dir "$RUNNER_TEMP/packages" \
+            --pattern '*.pkg.tar.*'
+
+      - name: Collect the first-boot repository
+        if: steps.inputs.outputs.build == 'true'
+        run: |
+          sudo scripts/export-root "$RUNNER_TEMP/aurora/aurora.env" aurora-root
+          mkdir -p "$RUNNER_TEMP/repo"
+          docker run --rm -v "$PWD:/src:ro" -v "$RUNNER_TEMP/packages:/packages:ro" -v "$RUNNER_TEMP/repo:/repo" \
+            aurora-root /src/scripts/collect-runtime /packages /repo
+          docker image rm aurora-root
+
+      - name: Layer the image
+        if: steps.inputs.outputs.build == 'true'
+        run: sudo -E scripts/layer-image "$RUNNER_TEMP/aurora/aurora.env" "$RUNNER_TEMP/repo" out
+
+      - name: Sign the catalog
+        if: steps.inputs.outputs.build == 'true'
+        env:
+          CROWNOS_CATALOG_KEY: ${{ secrets.CROWNOS_CATALOG_KEY }}
+        run: |
+          source config/crownos-mac.env
+          source "$RUNNER_TEMP/aurora/aurora.env"
+          sudo chown -R "$(id -u):$(id -g)" out
+          python3 scripts/make-catalog.py --aurora-catalog "$AURORA_CATALOG" --payload-dir out \
+            --base-url "https://github.com/$PUBLISH_REPO/releases/download/image-$GITHUB_RUN_ID" \
+            --profile "$CROWNOS_PROFILE" --channel "$CATALOG_CHANNEL" --key - --output out
+          cmp out/trust-root.ed25519.pub keys/crownos-catalog.ed25519.pub ||
+            { echo "::error::CROWNOS_CATALOG_KEY does not match keys/crownos-catalog.ed25519.pub"; exit 1; }
+          (cd out && sha256sum -- * >SHA256SUMS)
+
+      - name: Publish
+        if: steps.inputs.outputs.build == 'true'
+        run: |
+          notes=$(printf 'CrownOS for Apple Silicon Macs, layered on Aurora %s with CrownOS %s.\nInstall it with the CrownOS Installer app.\n\nInputs: %s' \
+            '${{ steps.inputs.outputs.aurora_tag }}' '${{ steps.inputs.outputs.packages_tag }}' '${{ steps.inputs.outputs.stamp }}')
+          gh release create "image-$GITHUB_RUN_ID" --latest --title "CrownOS image $GITHUB_RUN_ID" --notes "$notes" out/*
+
+      - name: Keep the three newest images
+        if: steps.inputs.outputs.build == 'true'
+        run: |
+          gh release list --limit 200 --json tagName,createdAt \
+            --jq '[.[] | select(.tagName | startswith("image-"))] | sort_by(.createdAt) | reverse | .[3:] | .[].tagName' |
+            while read -r tag; do gh release delete "$tag" --yes --cleanup-tag; done

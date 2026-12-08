@@ -1,0 +1,128 @@
+#!/usr/bin/env bash
+# Compiles every CrownOS component of the workspace for aarch64 and makes one
+# pacman package of each. Run as root inside the Aurora build root
+# (scripts/prepare-build-root has installed the toolchain).
+#
+#   build-crownos WORKSPACE OUT_DIR
+#
+# WORKSPACE is a checkout of the CrownOS workspace with its submodules. A
+# component whose packaging/PKGBUILD builds from the local checkout
+# ($startdir/..) is built with that PKGBUILD. Every other component is built
+# the way the CrownOS release CI does (Crown-OS/.github arch-package.yml):
+# every binary target into /usr/bin, depends from ldd. A failed component is
+# reported and skipped; the build fails only if a required component fails.
+
+set -euo pipefail
+shopt -s nullglob
+source "$(dirname -- "${BASH_SOURCE[0]}")/lib.sh"
+
+workspace=$(realpath -- "${1:?usage: build-crownos WORKSPACE OUT_DIR}")
+out_dir=${2:?}
+mkdir -p -- "$out_dir"
+out_dir=$(realpath -- "$out_dir")
+[[ $(id -u) == 0 ]] || die "run as root"
+
+readonly required=(crownpositor crownbar crowndock crownlauncher crownos-settings crownotify crownpaper)
+readonly extra_depends=(wayland libxkbcommon vulkan-icd-loader)
+version=0.$(date -u +%Y%m%d).${GITHUB_RUN_NUMBER:-0}
+export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-/var/cache/crownos-target}
+export CARGO_HOME=${CARGO_HOME:-/var/cache/cargo-home}
+export RUSTUP_HOME=${RUSTUP_HOME:-/var/cache/rustup}
+
+id builder >/dev/null 2>&1 || useradd --create-home builder
+mkdir -p "$CARGO_TARGET_DIR" "$CARGO_HOME" "$RUSTUP_HOME"
+chown -R builder: "$workspace" "$CARGO_TARGET_DIR" "$CARGO_HOME" "$RUSTUP_HOME" "$out_dir"
+as_builder() {
+    runuser -u builder -- env CARGO_TARGET_DIR="$CARGO_TARGET_DIR" CARGO_HOME="$CARGO_HOME" \
+        RUSTUP_HOME="$RUSTUP_HOME" PATH="$CARGO_HOME/bin:$PATH" PKGDEST="$out_dir" "$@"
+}
+
+mapfile -t skipped < <(read_list "$root_dir/config/skip-components.list")
+is_skipped() {
+    local name
+    for name in "${skipped[@]}"; do [[ $name == "$1" ]] && return 0; done
+    return 1
+}
+
+build_with_own_pkgbuild() {
+    local recipe_dir=$1
+    (cd "$recipe_dir" && as_builder makepkg --ignorearch --nodeps --noconfirm --force)
+}
+
+build_generic() {
+    local component_dir=$1 name=$2 metadata features recipe_dir description license
+    local -a locked=() binaries=() depends=()
+    [[ -f $component_dir/Cargo.lock ]] && locked=(--locked)
+    metadata=$(cd "$component_dir" && as_builder cargo metadata --no-deps --format-version 1) || return 1
+    mapfile -t binaries < <(jq -r --arg dir "$CARGO_TARGET_DIR/release" \
+        '.packages[].targets[] | select(.kind | index("bin")) | "\($dir)/\(.name)"' <<<"$metadata" | sort -u)
+    if ((${#binaries[@]} == 0)); then
+        log "$name: library only, no package"
+        return 0
+    fi
+    features=$(jq -r '.packages[] | .name as $package | .targets[] | select(.kind | index("bin"))
+        | (.["required-features"] // [])[] | "\($package)/\(.)"' <<<"$metadata" | sort -u | paste -sd, -)
+    (cd "$component_dir" && as_builder cargo build --release --workspace --bins \
+        ${features:+--features "$features"} "${locked[@]}") || return 1
+
+    description=$(jq -r '[.packages[].description | select(.)][0] // ""' <<<"$metadata")
+    license=$(jq -r '[.packages[].license | select(.)][0] // "custom"' <<<"$metadata")
+    mapfile -t depends < <({
+        ldd "${binaries[@]}" | awk '$2 == "=>" && $3 ~ /^\// { print $3 }' | xargs -r pacman -Qqo
+        printf '%s\n' "${extra_depends[@]}"
+    } | sort -u | awk NF)
+
+    recipe_dir=$(mktemp -d)
+    {
+        echo "pkgname=$name"
+        echo "pkgver=$version"
+        echo "pkgrel=1"
+        echo "pkgdesc=$(printf '%q' "$description")"
+        echo "arch=(aarch64)"
+        echo "license=($(printf '%q' "$license"))"
+        echo "depends=(${depends[*]})"
+        echo "options=(!debug)"
+        echo "package() {"
+        echo "  install -Dm755 -t \"\$pkgdir/usr/bin\" ${binaries[*]@Q}"
+        if [[ -d $component_dir/data ]]; then
+            echo "  for desktop in ${component_dir@Q}/data/*.desktop; do"
+            echo "    [[ -e \$desktop ]] && install -Dm644 -t \"\$pkgdir/usr/share/applications\" \"\$desktop\""
+            echo "  done"
+        fi
+        echo "}"
+    } >"$recipe_dir/PKGBUILD"
+    chown -R builder: "$recipe_dir"
+    local status=0
+    (cd "$recipe_dir" && as_builder makepkg --nodeps --noconfirm --force) || status=$?
+    rm -rf -- "$recipe_dir"
+    return "$status"
+}
+
+failed=()
+built=()
+for component_dir in "$workspace"/*/; do
+    component_dir=${component_dir%/}
+    name=${component_dir##*/}
+    [[ -f $component_dir/Cargo.toml ]] || continue
+    is_skipped "$name" && continue
+    log "building $name"
+    own=$component_dir/packaging/PKGBUILD
+    if [[ -f $own ]] && grep -q 'startdir/\.\.' "$own"; then
+        builder=(build_with_own_pkgbuild "$component_dir/packaging")
+    else
+        builder=(build_generic "$component_dir" "$name")
+    fi
+    if "${builder[@]}"; then built+=("$name"); else failed+=("$name"); fi
+done
+
+log "built: ${built[*]}"
+if ((${#failed[@]})); then
+    printf '::warning::failed to build: %s\n' "${failed[*]}"
+    printf '%s\n' "${failed[@]}" >"$out_dir/failed-components.txt"
+fi
+for name in "${required[@]}"; do
+    for failure in "${failed[@]}"; do
+        [[ $failure == "$name" ]] && die "required component $name failed"
+    done
+done
+ls -l -- "$out_dir"

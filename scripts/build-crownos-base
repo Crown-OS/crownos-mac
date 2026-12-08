@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# Builds crownos-base for a Mac from the workspace's crownos-iso: the CrownOS
+# settings defaults, dotfiles, themes, session and services. Run as root inside
+# the Aurora build root, after scripts/prepare-build-root.
+#
+#   build-crownos-base WORKSPACE OUT_DIR
+#
+# Differences from the x86 package: desktop.list loses the packages in
+# config/exclude-packages.list and the packages the Aurora repositories do not
+# have, and the boot recovery files (rEFInd, snapper) stay out, because Aurora
+# owns the boot chain.
+
+set -euo pipefail
+source "$(dirname -- "${BASH_SOURCE[0]}")/lib.sh"
+
+workspace=$(realpath -- "${1:?usage: build-crownos-base WORKSPACE OUT_DIR}")
+out_dir=${2:?}
+mkdir -p -- "$out_dir"
+out_dir=$(realpath -- "$out_dir")
+[[ $(id -u) == 0 ]] || die "run as root"
+
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+cp -r -- "$workspace/crownos-iso" "$work/crownos-iso"
+iso=$work/crownos-iso
+
+mapfile -t excluded < <(read_list "$root_dir/config/exclude-packages.list")
+kept=()
+while read -r package; do
+    if printf '%s\n' "${excluded[@]}" | grep -qxF -- "$package"; then
+        log "crownos-base: leaving out $package (config/exclude-packages.list)"
+    elif ! pacman -Sp --print-format %n -- "$package" >/dev/null 2>&1; then
+        echo "::warning::crownos-base: $package is not in the Aurora repositories, left out"
+    else
+        kept+=("$package")
+    fi
+done < <(read_list "$iso/packages/desktop.list")
+printf '%s\n' "${kept[@]}" >"$iso/packages/desktop.list"
+
+find "$iso/packaging/boot" -mindepth 1 -delete
+
+id builder >/dev/null 2>&1 || useradd --create-home builder
+chown -R builder: "$work" "$out_dir"
+cd "$iso/packaging/crownos-base"
+runuser -u builder -- env CROWNOS_VERSION="0.$(date -u +%Y%m%d).${GITHUB_RUN_NUMBER:-0}" \
+    CROWNOS_ICON_THEME="$workspace/crownos-icon-theme" PKGDEST="$out_dir" \
+    makepkg --nodeps --noconfirm --force

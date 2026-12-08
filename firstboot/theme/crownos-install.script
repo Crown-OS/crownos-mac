@@ -1,0 +1,99 @@
+Window.SetBackgroundTopColor(0, 0, 0);
+Window.SetBackgroundBottomColor(0, 0, 0);
+
+logo_image = Image("logo.png");
+track_image = Image("progress-track.png");
+fill_image = Image("progress-fill.png");
+
+logo = Sprite();
+track = Sprite();
+fill = Sprite();
+status = Sprite();
+detail = Sprite();
+
+target_fraction = 0;
+shown_fraction = 0;
+frames_shown = 0;
+bar_width = 0;
+bar_height = 0;
+status_text = "Installing CrownOS";
+detail_text = "";
+
+fun lay_out_text() {
+    screen_center_x = Window.GetX() + Window.GetWidth() / 2;
+    status_image = Image.Text(status_text, 1, 1, 1, 1, "Sans 15");
+    status.SetImage(status_image);
+    status.SetPosition(Math.Int(screen_center_x - status_image.GetWidth() / 2), text_y, 3);
+    detail_image = Image.Text(detail_text, 0.6, 0.6, 0.6, 1, "Sans 11");
+    detail.SetImage(detail_image);
+    detail.SetPosition(Math.Int(screen_center_x - detail_image.GetWidth() / 2),
+                       text_y + status_image.GetHeight() + 8, 3);
+}
+
+fun lay_out_screen() {
+    screen_center_x = Window.GetX() + Window.GetWidth() / 2;
+    screen_center_y = Window.GetY() + Window.GetHeight() / 2;
+
+    logo_height = Math.Int(Window.GetHeight() * 0.09);
+    logo_width = Math.Int(logo_image.GetWidth() * logo_height / logo_image.GetHeight());
+    logo.SetImage(logo_image.Scale(logo_width, logo_height));
+    logo.SetPosition(Math.Int(screen_center_x - logo_width / 2), Math.Int(screen_center_y - logo_height), 1);
+
+    bar_width = Math.Int(logo_width * 1.6);
+    bar_height = Math.Max(4, Math.Int(Window.GetHeight() * 0.005));
+    bar_x = Math.Int(screen_center_x - bar_width / 2);
+    bar_y = Math.Int(screen_center_y + logo_height * 0.75);
+    track.SetImage(track_image.Scale(bar_width, bar_height));
+    track.SetPosition(bar_x, bar_y, 1);
+    fill.SetPosition(bar_x, bar_y, 2);
+
+    text_y = bar_y + bar_height + Math.Int(Window.GetHeight() * 0.03);
+    lay_out_text();
+}
+
+fun show_progress() {
+    fill_width = Math.Max(bar_height, Math.Int(bar_width * shown_fraction));
+    fill.SetImage(fill_image.Scale(fill_width, bar_height));
+}
+
+# crownos-mac-install sends "plymouth system-update --progress=N".
+fun on_system_update(progress) {
+    target_fraction = progress / 100;
+}
+
+# The first line of a message is the status, the rest is the detail line.
+fun on_message(text) {
+    status_text = text;
+    detail_text = "";
+    index = 0;
+    while (index < text.Length()) {
+        if (text.SubString(index, index + 1) == "|") {
+            status_text = text.SubString(0, index);
+            detail_text = text.SubString(index + 1, text.Length());
+            index = text.Length();
+        }
+        index++;
+    }
+    lay_out_text();
+}
+
+fun on_refresh() {
+    frames_shown++;
+    fade_in = Math.Min(1, frames_shown / 25);
+    logo.SetOpacity(fade_in);
+    track.SetOpacity(fade_in);
+    fill.SetOpacity(fade_in);
+    status.SetOpacity(fade_in);
+    detail.SetOpacity(fade_in);
+
+    shown_fraction += (target_fraction - shown_fraction) * 0.08;
+    show_progress();
+}
+
+lay_out_screen();
+show_progress();
+
+Plymouth.SetDisplayHotplugFunction(lay_out_screen);
+Plymouth.SetSystemUpdateFunction(on_system_update);
+Plymouth.SetMessageFunction(on_message);
+Plymouth.SetRefreshFunction(on_refresh);

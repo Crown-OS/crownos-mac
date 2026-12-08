@@ -1,0 +1,34 @@
+# pacman packages the aarch64 CrownOS build needs, installed into the Aurora
+# build root. It is the CrownOS CI base set (Crown-OS/.github prepare-workspace)
+# without mesa: Aurora's mesa-aurora must stay. Add a package here when a
+# component fails to link.
+base-devel
+rustup
+clang
+cmake
+git
+jq
+unzip
+python
+wayland
+wayland-protocols
+libxkbcommon
+vulkan-icd-loader
+vulkan-headers
+libglvnd
+fontconfig
+freetype2
+inter-font
+ttf-dejavu
+dbus
+bluez-libs
+libxcb
+libx11
+systemd-libs
+pipewire
+alsa-lib
+libpulse
+openssl
+sqlite
+at-spi2-core
+gtk-update-icon-cache

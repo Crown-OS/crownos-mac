@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# Downloads the newest Aurora payload of AURORA_PROFILE and checks it.
+#
+#   fetch-aurora OUT_DIR [TAG]
+#
+# Without TAG it takes the newest release named payload-<profile>-<run id>.
+# OUT_DIR gets the joined zip, the installer data, the Aurora catalog and
+# aurora.env (AURORA_TAG, AURORA_ZIP, AURORA_METADATA) for later steps.
+
+set -euo pipefail
+source "$(dirname -- "${BASH_SOURCE[0]}")/lib.sh"
+require_tools gh jq sha256sum
+
+out_dir=${1:?usage: fetch-aurora OUT_DIR [TAG]}
+tag=${2:-}
+mkdir -p -- "$out_dir"
+out_dir=$(realpath -- "$out_dir")
+
+if [[ -z $tag ]]; then
+    tag=$(gh release list --repo "$AURORA_REPO" --limit 100 --json tagName,createdAt,isDraft \
+        --jq "[.[] | select(.isDraft | not) | select(.tagName | startswith(\"payload-$AURORA_PROFILE-\"))]
+              | sort_by(.createdAt) | last | .tagName // empty")
+    [[ -n $tag ]] || die "no payload-$AURORA_PROFILE-* release on $AURORA_REPO"
+fi
+log "Aurora payload: $tag"
+
+cd -- "$out_dir"
+gh release download "$tag" --repo "$AURORA_REPO" --clobber \
+    --pattern '*.zip.part*' --pattern 'installer-data-*.json' --pattern 'delivery.json' \
+    --pattern 'catalog.json' --pattern 'catalog.json.sig' --pattern 'trust-root.ed25519.pub' \
+    --pattern 'SHA256SUMS'
+
+sha256sum --check --strict SHA256SUMS
+
+zip_name=$(jq -r '.artifacts | keys[] | select(endswith(".zip"))' delivery.json)
+metadata_name=$(jq -r '.artifacts | keys[] | select(endswith(".json"))' delivery.json)
+expected=$(jq -r --arg name "$zip_name" '.artifacts[$name].sha256' delivery.json)
+
+log "joining $zip_name"
+cat -- "$zip_name".part* >"$zip_name"
+rm -f -- "$zip_name".part*
+echo "$expected  $zip_name" | sha256sum --check --strict
+
+python3 - "$root_dir" catalog.json catalog.json.sig trust-root.ed25519.pub "sha256:$expected" <<'EOF'
+import json, sys
+from pathlib import Path
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+root, catalog, signature, key, payload_digest = sys.argv[1:]
+pinned = Path(root, "keys/aurora-catalog.ed25519.pub").read_bytes()
+if Path(key).read_bytes() != pinned:
+    sys.exit("the Aurora catalog key differs from keys/aurora-catalog.ed25519.pub")
+Ed25519PublicKey.from_public_bytes(pinned).verify(Path(signature).read_bytes(), Path(catalog).read_bytes())
+digests = {model["payloadDigest"] for model in json.loads(Path(catalog).read_text())["models"]}
+if digests != {payload_digest}:
+    sys.exit("the signed Aurora catalog does not name this payload")
+print("Aurora catalog signature and payload digest: good")
+EOF
+
+cat >aurora.env <<EOF
+AURORA_TAG=$tag
+AURORA_ZIP=$out_dir/$zip_name
+AURORA_METADATA=$out_dir/$metadata_name
+AURORA_CATALOG=$out_dir/catalog.json
+EOF
+cat aurora.env

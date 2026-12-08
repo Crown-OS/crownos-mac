@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# Makes the local pacman repository that the first boot installs from, with no
+# network. Run as root inside a fresh container of the exact Aurora root that is
+# layered (scripts/export-root), so every version is resolved against it.
+#
+#   collect-runtime CROWNOS_PACKAGES_DIR REPO_DIR
+#
+# REPO_DIR gets the CrownOS packages, everything they need that the image does
+# not have, the upgrades a "pacman -Syu" would install now (without the kernel
+# and boot chain, HOLD_PACKAGES), the repository database and:
+#   install.list         what the first boot asks pacman to install
+#   closure.list         every package file, for the progress bar
+#   pacman-crownos.conf  the CrownOS update repository, added on first boot
+
+set -euo pipefail
+shopt -s nullglob
+source "$(dirname -- "${BASH_SOURCE[0]}")/lib.sh"
+
+packages_dir=$(realpath -- "${1:?usage: collect-runtime CROWNOS_PACKAGES_DIR REPO_DIR}")
+repo_dir=${2:?}
+[[ $(id -u) == 0 ]] || die "run as root"
+mkdir -p -- "$repo_dir"
+repo_dir=$(realpath -- "$repo_dir")
+
+pacman-key --init
+pacman-key --populate
+pacman -Sy --noconfirm
+
+crownos_files=("$packages_dir"/*.pkg.tar.*)
+crownos_files=("${crownos_files[@]%.sig}")
+mapfile -t crownos_files < <(printf '%s\n' "${crownos_files[@]}" | sort -u)
+((${#crownos_files[@]})) || die "no CrownOS packages in $packages_dir"
+cp -- "${crownos_files[@]}" "$repo_dir/"
+
+mapfile -t crownos_names < <(for file in "${crownos_files[@]}"; do pacman -Qqp -- "$file"; done | sort -u)
+is_crownos() { printf '%s\n' "${crownos_names[@]}" | grep -qxF -- "$1"; }
+
+# Dependencies of the CrownOS packages that come from Aurora and Arch Linux ARM.
+mapfile -t dependencies < <(
+    for file in "${crownos_files[@]}"; do
+        pacman -Qip -- "$file" | sed -nE 's/^Depends On *: *//p' | tr -s ' ' '\n'
+    done | sed -E 's/[<>=].*//' | grep -vxF 'None' | awk NF | sort -u |
+        while read -r name; do is_crownos "$name" || echo "$name"; done
+)
+mapfile -t upgrades < <(pacman -Qqu --ignore "${HOLD_PACKAGES// /,}" 2>/dev/null || true)
+held=()
+for name in $HOLD_PACKAGES; do held+=(--ignore "$name"); done
+
+log "downloading ${#dependencies[@]} dependencies and ${#upgrades[@]} upgrades"
+pacman -Sw --needed --noconfirm --cachedir "$repo_dir" "${held[@]}" plymouth "${dependencies[@]}" "${upgrades[@]}"
+rm -f -- "$repo_dir"/*.part
+
+repo-add --quiet "$repo_dir/crownos-local.db.tar.gz" "$repo_dir"/*.pkg.tar.*
+
+printf '%s\n' "${crownos_names[@]}" "${upgrades[@]}" | awk NF | sort -u >"$repo_dir/install.list"
+(cd "$repo_dir" && ls -1 -- *.pkg.tar.* | grep -v '\.sig$') >"$repo_dir/closure.list"
+cat >"$repo_dir/pacman-crownos.conf" <<EOF
+# CrownOS updates for Macs, from github.com/$PUBLISH_REPO (scripts/collect-runtime).
+[crownos]
+SigLevel = Optional TrustAll
+Server = https://github.com/$PUBLISH_REPO/releases/download/packages
+EOF
+log "local repository: $(wc -l <"$repo_dir/closure.list") packages, $(du -sh -- "$repo_dir" | cut -f1)"

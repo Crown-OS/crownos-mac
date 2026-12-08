@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# Puts the CrownOS layer on top of an Aurora payload. Run as root.
+#
+#   layer-image AURORA_ENV REPO_DIR OUT_DIR
+#
+# AURORA_ENV is the aurora.env that fetch-aurora wrote. REPO_DIR is the local
+# pacman repository (scripts/collect-runtime). Only root.img changes: it grows
+# by the size of the repository, and gets the first-boot service, its splash
+# theme and the repository. The ESP, boot.img and every other member of the
+# payload are copied unchanged. OUT_DIR gets the new payload, split into
+# 1 GiB parts, its installer data and delivery.json.
+
+set -euo pipefail
+source "$(dirname -- "${BASH_SOURCE[0]}")/lib.sh"
+require_tools unzip losetup mount btrfs python3 split sha256sum
+
+aurora_env=$(realpath -- "${1:?usage: layer-image AURORA_ENV REPO_DIR OUT_DIR}")
+repo_dir=$(realpath -- "${2:?}")
+out_dir=${3:?}
+[[ $(id -u) == 0 ]] || die "run as root"
+# shellcheck disable=SC1090
+source "$aurora_env"
+
+mkdir -p -- "$out_dir"
+out_dir=$(realpath -- "$out_dir")
+work=$(mktemp -d)
+mount_point=$work/root
+loop=
+cleanup() {
+    mountpoint -q "$mount_point" && umount "$mount_point"
+    [[ -n $loop ]] && losetup -d "$loop"
+    rm -rf -- "$work"
+}
+trap cleanup EXIT
+
+log "extracting root.img"
+unzip -q "$AURORA_ZIP" root.img -d "$work"
+
+repo_bytes=$(du -sb -- "$repo_dir" | cut -f1)
+# Room for the repository, plus the same again for the installed packages on
+# first boot (the image also expands to the disk then), plus 512 MiB.
+grow_bytes=$(((repo_bytes * 2 + (512 << 20) + (1 << 20) - 1) / (1 << 20) * (1 << 20)))
+log "growing root.img by $((grow_bytes >> 20)) MiB"
+truncate --size="+$grow_bytes" "$work/root.img"
+
+loop=$(losetup --find --show "$work/root.img")
+mkdir -p "$mount_point"
+mount -o subvol=root,compress=zstd "$loop" "$mount_point"
+btrfs filesystem resize max "$mount_point"
+
+log "installing the CrownOS first-boot layer"
+firstboot=$root_dir/firstboot
+install -Dm755 "$firstboot/crownos-mac-install" "$mount_point/usr/lib/crownos-mac/crownos-mac-install"
+install -Dm644 -t "$mount_point/usr/lib/systemd/system" "$firstboot/crownos-mac-install.service"
+install -Dm644 -t "$mount_point/usr/lib/systemd/system-preset" "$firstboot/79-crownos-mac.preset"
+install -d "$mount_point/etc/systemd/system/multi-user.target.wants"
+ln -sfn /usr/lib/systemd/system/crownos-mac-install.service \
+    "$mount_point/etc/systemd/system/multi-user.target.wants/crownos-mac-install.service"
+install -Dm644 -t "$mount_point/usr/share/plymouth/themes/crownos-install" "$firstboot"/theme/*
+install -d -m755 "$mount_point/var/lib/crownos-mac"
+cp -r --no-preserve=ownership -- "$repo_dir" "$mount_point/var/lib/crownos-mac/repo"
+chown -R 0:0 "$mount_point/var/lib/crownos-mac"
+install -Dm644 /dev/stdin "$mount_point/usr/lib/crownos-mac/release" <<EOF
+AURORA_TAG=$AURORA_TAG
+CROWNOS_LAYER=${GITHUB_SHA:-local}
+EOF
+
+sync
+umount "$mount_point"
+losetup -d "$loop"
+loop=
+
+log "writing the CrownOS payload"
+python3 "$root_dir/scripts/repack-payload.py" \
+    --aurora-zip "$AURORA_ZIP" --aurora-metadata "$AURORA_METADATA" \
+    --root-image "$work/root.img" --profile "$CROWNOS_PROFILE" --title "$CROWNOS_TITLE" \
+    --release-id "${GITHUB_RUN_ID:-local}" --output "$out_dir"
