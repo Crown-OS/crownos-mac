@@ -89,7 +89,7 @@ jobs:
         run: |
           sudo scripts/export-root "$RUNNER_TEMP/aurora/aurora.env" aurora-root
           mkdir -p "$RUNNER_TEMP/repo"
-          docker run --rm -v "$PWD:/src:ro" -v "$RUNNER_TEMP/packages:/packages:ro" -v "$RUNNER_TEMP/repo:/repo" \
+          docker run --rm --privileged -v "$PWD:/src:ro" -v "$RUNNER_TEMP/packages:/packages:ro" -v "$RUNNER_TEMP/repo:/repo" \
             aurora-root /src/scripts/collect-runtime /packages /repo
           docker image rm aurora-root
 
