@@ -19,6 +19,7 @@ on:
       - scripts/build-crownos*
       - scripts/prepare-build-root
       - scripts/export-root
+      - scripts/fetch-aurora
       - .github/workflows/packages.yml
 
 permissions:
