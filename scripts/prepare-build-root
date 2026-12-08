@@ -5,6 +5,7 @@
 #   prepare-build-root WORKSPACE
 
 set -euo pipefail
+# shellcheck source=lib.sh
 source "$(dirname -- "${BASH_SOURCE[0]}")/lib.sh"
 
 workspace=$(realpath -- "${1:?usage: prepare-build-root WORKSPACE}")

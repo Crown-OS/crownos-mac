@@ -14,6 +14,7 @@
 
 set -euo pipefail
 shopt -s nullglob
+# shellcheck source=lib.sh
 source "$(dirname -- "${BASH_SOURCE[0]}")/lib.sh"
 
 packages_dir=$(realpath -- "${1:?usage: collect-runtime CROWNOS_PACKAGES_DIR REPO_DIR}")
@@ -33,7 +34,7 @@ mapfile -t crownos_files < <(printf '%s\n' "${crownos_files[@]}" | sort -u)
 cp -- "${crownos_files[@]}" "$repo_dir/"
 
 mapfile -t crownos_names < <(for file in "${crownos_files[@]}"; do pacman -Qqp -- "$file"; done | sort -u)
-is_crownos() { printf '%s\n' "${crownos_names[@]}" | grep -qxF -- "$1"; }
+is_crownos() { grep -qxF -- "$1" <<<"$(printf '%s\n' "${crownos_names[@]}")"; }
 
 # Dependencies of the CrownOS packages that come from Aurora and Arch Linux ARM.
 mapfile -t dependencies < <(
@@ -53,7 +54,7 @@ rm -f -- "$repo_dir"/*.part
 repo-add --quiet "$repo_dir/crownos-local.db.tar.gz" "$repo_dir"/*.pkg.tar.*
 
 printf '%s\n' "${crownos_names[@]}" "${upgrades[@]}" | awk NF | sort -u >"$repo_dir/install.list"
-(cd "$repo_dir" && ls -1 -- *.pkg.tar.* | grep -v '\.sig$') >"$repo_dir/closure.list"
+(cd "$repo_dir" && for file in *.pkg.tar.*; do [[ $file == *.sig ]] || printf '%s\n' "$file"; done) >"$repo_dir/closure.list"
 cat >"$repo_dir/pacman-crownos.conf" <<EOF
 # CrownOS updates for Macs, from github.com/$PUBLISH_REPO (scripts/collect-runtime).
 [crownos]

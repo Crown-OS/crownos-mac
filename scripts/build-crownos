@@ -14,6 +14,7 @@
 
 set -euo pipefail
 shopt -s nullglob
+# shellcheck source=lib.sh
 source "$(dirname -- "${BASH_SOURCE[0]}")/lib.sh"
 
 workspace=$(realpath -- "${1:?usage: build-crownos WORKSPACE OUT_DIR}")

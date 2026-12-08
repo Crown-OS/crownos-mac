@@ -6,6 +6,7 @@
 #   export-root AURORA_ENV DOCKER_IMAGE_NAME
 
 set -euo pipefail
+# shellcheck source=lib.sh
 source "$(dirname -- "${BASH_SOURCE[0]}")/lib.sh"
 require_tools unzip losetup mount docker tar
 

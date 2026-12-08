@@ -11,6 +11,7 @@
 # 1 GiB parts, its installer data and delivery.json.
 
 set -euo pipefail
+# shellcheck source=lib.sh
 source "$(dirname -- "${BASH_SOURCE[0]}")/lib.sh"
 require_tools unzip losetup mount btrfs python3 split sha256sum
 
@@ -58,7 +59,7 @@ ln -sfn /usr/lib/systemd/system/crownos-mac-install.service \
     "$mount_point/etc/systemd/system/multi-user.target.wants/crownos-mac-install.service"
 install -Dm644 -t "$mount_point/usr/share/plymouth/themes/crownos-install" "$firstboot"/theme/*
 install -d -m755 "$mount_point/var/lib/crownos-mac"
-cp -r --no-preserve=ownership -- "$repo_dir" "$mount_point/var/lib/crownos-mac/repo"
+cp -R --no-preserve=ownership -- "$repo_dir" "$mount_point/var/lib/crownos-mac/repo"
 chown -R 0:0 "$mount_point/var/lib/crownos-mac"
 install -Dm644 /dev/stdin "$mount_point/usr/lib/crownos-mac/release" <<EOF
 AURORA_TAG=$AURORA_TAG
