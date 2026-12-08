@@ -77,7 +77,10 @@ jobs:
             "$CROWNOS_WORKSPACE" "$RUNNER_TEMP/crownos"
           git -C "$RUNNER_TEMP/crownos" submodule status | tee "$RUNNER_TEMP/crownos-submodules.txt"
 
+      # A self-hosted runner keeps its cargo cache on disk between jobs instead,
+      # so it never uploads gigabytes over a home connection.
       - name: Cargo cache
+        if: runner.environment == 'github-hosted'
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/cache
@@ -86,11 +89,13 @@ jobs:
 
       - name: Build CrownOS
         run: |
-          mkdir -p out/packages "$RUNNER_TEMP/cache"
+          cache=$RUNNER_TEMP/cache
+          [ "$RUNNER_ENVIRONMENT" = self-hosted ] && cache=$RUNNER_WORKSPACE/cargo-cache
+          mkdir -p out/packages "$cache"
           docker run --rm --privileged \
             -e GITHUB_RUN_NUMBER -e GITHUB_ACTIONS -e CARGO_BUILD_JOBS=8 \
             -e CARGO_TARGET_DIR=/cache/target -e CARGO_HOME=/cache/cargo-home -e RUSTUP_HOME=/cache/rustup \
-            -v "$PWD:/src" -v "$RUNNER_TEMP/crownos:/crownos" -v "$RUNNER_TEMP/cache:/cache" \
+            -v "$PWD:/src" -v "$RUNNER_TEMP/crownos:/crownos" -v "$cache:/cache" \
             aurora-root /bin/bash -euo pipefail -c '
               /src/scripts/prepare-build-root /crownos
               /src/scripts/build-crownos /crownos /src/out/packages
