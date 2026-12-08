@@ -35,8 +35,10 @@ only adds a thin CrownOS layer, so every new Aurora image gets CrownOS without w
 1. CrownOS Installer on macOS: choose CrownOS, the disk space, and install (Aurora's engine).
 2. First start: Aurora's own setup encrypts the disk and makes the owner account.
 3. Then, with no question asked, the **Installing CrownOS** splash installs the packages offline
-   (a few minutes), sets the owner's shell to fish and enables the CrownOS services.
-4. Sign in on tty1: the CrownOS desktop opens.
+   (a few minutes), sets the owner's shell to fish, enables the CrownOS services and turns on
+   automatic sign-in on tty1.
+4. The CrownOS desktop opens, and from then on every start goes straight to it (after the disk
+   password, when the disk is encrypted). No Arch login prompt.
 
 If the install fails, the Mac starts as plain Aurora, the log is `/var/log/crownos-mac-install.log`
 and the next start tries again (three times).

@@ -114,6 +114,26 @@ owner_account() {
     done
 }
 
+# Every start goes straight to the CrownOS desktop: tty1 signs the owner in
+# with no prompt, and fish's login on tty1 opens crownos-desktop. The disk
+# password asked at boot (when the disk is encrypted) protects it, as FileVault
+# does on macOS. Leaving the desktop starts it again.
+enable_desktop_autologin() {
+    local owner=$1 home
+    install -d /etc/systemd/system/getty@tty1.service.d
+    cat >/etc/systemd/system/getty@tty1.service.d/crownos-autologin.conf <<EOF
+[Service]
+ExecStart=
+ExecStart=-/sbin/agetty --autologin $owner --noclear --noissue --nohostname %I \$TERM
+TTYVTDisallocate=no
+EOF
+    home=$(getent passwd "$owner" | cut -d: -f6)
+    if [[ -d $home ]]; then
+        touch "$home/.hushlogin"
+        chown "$owner:" "$home/.hushlogin"
+    fi
+}
+
 configure_system() {
     local owner
     owner=$(owner_account)
@@ -121,6 +141,7 @@ configure_system() {
         # Signing in on tty1 with fish opens the CrownOS desktop
         # (crownos-base: /usr/share/fish/vendor_conf.d/crownos-desktop.fish).
         usermod --shell /usr/bin/fish "$owner"
+        enable_desktop_autologin "$owner"
     fi
     systemctl preset-all --preset-mode=enable-only
     if [[ -x /usr/lib/crownos/app-bundle ]]; then
@@ -169,7 +190,7 @@ main() {
     configure_system || fail "the system setup failed"
 
     progress 100
-    status "CrownOS is ready" "Sign in to start"
+    status "CrownOS is ready" "Starting the desktop"
     date --iso-8601=seconds >"$state_dir/installed"
     rm -f -- "$state_dir/attempts"
     # The packages are installed now; free the space they took.
