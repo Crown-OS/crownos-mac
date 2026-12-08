@@ -31,17 +31,45 @@ crownos_files=("$packages_dir"/*.pkg.tar.*)
 crownos_files=("${crownos_files[@]%.sig}")
 mapfile -t crownos_files < <(printf '%s\n' "${crownos_files[@]}" | sort -u)
 ((${#crownos_files[@]})) || die "no CrownOS packages in $packages_dir"
+
+package_depends() { pacman -Qip -- "$1" | sed -nE 's/^Depends On *: *//p' | tr -s ' ' '\n' | sed -E 's/[<>=].*//' | grep -vxF None | awk NF; }
+
+# Leave out a CrownOS package that needs something neither the other CrownOS
+# packages nor the Aurora and Arch Linux ARM repositories have (for example
+# crownos-voice-onnx, which needs CrownOS's own onnxruntime build), and then
+# whatever needed it, so one optional package cannot stop the image.
+while true; do
+    mapfile -t crownos_names < <(for file in "${crownos_files[@]}"; do pacman -Qqp -- "$file"; done | sort -u)
+    kept=()
+    for file in "${crownos_files[@]}"; do
+        missing=
+        while read -r dependency; do
+            grep -qxF -- "$dependency" <<<"$(printf '%s\n' "${crownos_names[@]}")" && continue
+            pacman -Sp --print-format %n -- "$dependency" >/dev/null 2>&1 || { missing=$dependency; break; }
+        done < <(package_depends "$file")
+        if [[ -n $missing ]]; then
+            echo "::warning::left out ${file##*/}: $missing is not available"
+        else
+            kept+=("$file")
+        fi
+    done
+    ((${#kept[@]} == ${#crownos_files[@]})) && break
+    crownos_files=("${kept[@]}")
+done
 cp -- "${crownos_files[@]}" "$repo_dir/"
 
-mapfile -t crownos_names < <(for file in "${crownos_files[@]}"; do pacman -Qqp -- "$file"; done | sort -u)
 is_crownos() { grep -qxF -- "$1" <<<"$(printf '%s\n' "${crownos_names[@]}")"; }
 
 # Dependencies of the CrownOS packages that come from Aurora and Arch Linux ARM.
 mapfile -t dependencies < <(
     for file in "${crownos_files[@]}"; do
-        pacman -Qip -- "$file" | sed -nE 's/^Depends On *: *//p' | tr -s ' ' '\n'
-    done | sed -E 's/[<>=].*//' | grep -vxF 'None' | awk NF | sort -u |
-        while read -r name; do is_crownos "$name" || echo "$name"; done
+        package_depends "$file"
+    done | sort -u |
+        while read -r name; do
+            # Already satisfied in the image, perhaps by a provider: mesa by
+            # Aurora's mesa-aurora, which must stay.
+            is_crownos "$name" || pacman -T -- "$name" >/dev/null || echo "$name"
+        done
 )
 mapfile -t upgrades < <(pacman -Qqu --ignore "${HOLD_PACKAGES// /,}" 2>/dev/null || true)
 held=()
@@ -51,10 +79,12 @@ log "downloading ${#dependencies[@]} dependencies and ${#upgrades[@]} upgrades"
 pacman -Sw --needed --noconfirm --cachedir "$repo_dir" "${held[@]}" plymouth "${dependencies[@]}" "${upgrades[@]}"
 rm -f -- "$repo_dir"/*.part
 
-repo-add --quiet "$repo_dir/crownos-local.db.tar.gz" "$repo_dir"/*.pkg.tar.*
+# pacman -Sw also fetches each package's .sig; repo-add takes packages only.
+(cd "$repo_dir" && for file in *.pkg.tar.*; do [[ $file == *.sig ]] || printf '%s\n' "$file"; done) >"$repo_dir/closure.list"
+mapfile -t closure < <(sed "s|^|$repo_dir/|" "$repo_dir/closure.list")
+repo-add --quiet "$repo_dir/crownos-local.db.tar.gz" "${closure[@]}"
 
 printf '%s\n' "${crownos_names[@]}" "${upgrades[@]}" | awk NF | sort -u >"$repo_dir/install.list"
-(cd "$repo_dir" && for file in *.pkg.tar.*; do [[ $file == *.sig ]] || printf '%s\n' "$file"; done) >"$repo_dir/closure.list"
 cat >"$repo_dir/pacman-crownos.conf" <<EOF
 # CrownOS updates for Macs, from github.com/$PUBLISH_REPO (scripts/collect-runtime).
 [crownos]
