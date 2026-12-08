@@ -32,3 +32,10 @@ openssl
 sqlite
 at-spi2-core
 gtk-update-icon-cache
+ffmpeg
+seatd
+libheif
+shaderc
+libinput
+pixman
+libdrm

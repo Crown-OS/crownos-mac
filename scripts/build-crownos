@@ -87,7 +87,7 @@ build_generic() {
         echo "  install -Dm755 -t \"\$pkgdir/usr/bin\" ${binaries[*]@Q}"
         if [[ -d $component_dir/data ]]; then
             echo "  for desktop in ${component_dir@Q}/data/*.desktop; do"
-            echo "    [[ -e \$desktop ]] && install -Dm644 -t \"\$pkgdir/usr/share/applications\" \"\$desktop\""
+            echo "    if [[ -e \$desktop ]]; then install -Dm644 -t \"\$pkgdir/usr/share/applications\" \"\$desktop\"; fi"
             echo "  done"
         fi
         echo "}"
