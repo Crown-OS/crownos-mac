@@ -11,3 +11,5 @@ crownos-waydroid-hwc
 vendor
 scripts
 crownos-icon-theme
+# Its llama.cpp is built with CUDA only (and its PKGBUILD is x86_64 only).
+suja

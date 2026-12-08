@@ -39,3 +39,5 @@ shaderc
 libinput
 pixman
 libdrm
+poppler-glib
+spirv-headers
