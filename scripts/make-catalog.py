@@ -10,7 +10,7 @@ seconds, so a newer catalog always has a higher sequence.
 Outputs in --output:
   catalog.json          the exact bytes that are signed
   catalog.json.sig      raw 64-byte Ed25519 signature of catalog.json
-  catalog.signed.json   {"schema_version": "1", "catalog": b64, "signature": b64}
+  catalog.signed.json   {"schema_version": 1, "catalog": b64, "signature": b64}
   trust-root.ed25519.pub  raw 32-byte public key
 
 The private key is a raw 32-byte Ed25519 seed, read from the file named by
@@ -132,7 +132,7 @@ def write_outputs(catalog: dict, key: Ed25519PrivateKey, output: Path) -> None:
     (output / "catalog.json.sig").write_bytes(signature)
     (output / "trust-root.ed25519.pub").write_bytes(public)
     envelope = {
-        "schema_version": "1",
+        "schema_version": 1,
         "catalog": base64.b64encode(document).decode(),
         "signature": base64.b64encode(signature).decode(),
     }

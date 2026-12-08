@@ -1,6 +1,7 @@
 # Self-hosted runner
 
-`packages.yml` builds on the maintainer's Apple Silicon Mac. Its scripts need
+`packages.yml` runs on GitHub (ubuntu-24.04-arm). To build on an Apple Silicon
+Mac instead (much faster), set `runs-on: [self-hosted, Linux, m5]`. Its scripts need
 Linux (losetup, btrfs mounts, Docker), so the runner is a privileged Linux
 container under Docker Desktop, with its own Docker daemon. The image and the
 Docker images it builds (the imported Aurora roots) persist in volumes.

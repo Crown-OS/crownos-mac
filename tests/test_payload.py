@@ -96,6 +96,13 @@ class PayloadTest(unittest.TestCase):
                           "--base-url", "https://example.invalid/download/image-7", "--profile", "crownos-desktop",
                           "--key", str(key_path), "--output", str(signed)])
             envelope = json.loads((signed / "catalog.signed.json").read_text())
+            # The installer app (SignedCatalogEnvelope.decode) takes exactly these
+            # keys, an integer schema_version and strict base64.
+            self.assertEqual(set(envelope), {"schema_version", "catalog", "signature"})
+            self.assertIs(type(envelope["schema_version"]), int)
+            self.assertEqual(envelope["schema_version"], 1)
+            base64.b64decode(envelope["catalog"], validate=True)
+            base64.b64decode(envelope["signature"], validate=True)
             document = base64.b64decode(envelope["catalog"])
             Ed25519PublicKey.from_public_bytes((signed / "trust-root.ed25519.pub").read_bytes()).verify(
                 base64.b64decode(envelope["signature"]), document)

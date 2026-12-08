@@ -31,9 +31,8 @@ concurrency:
 
 jobs:
   build:
-    # The maintainer's M5 Mac, through the Linux runner container described in
-    # docs/self-hosted-runner.md. Nothing here runs on pull requests.
-    runs-on: [self-hosted, Linux, m5]
+    # docs/self-hosted-runner.md describes running this on a Mac instead.
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 340
     env:
       GH_TOKEN: ${{ github.token }}
