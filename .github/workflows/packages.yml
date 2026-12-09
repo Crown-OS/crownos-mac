@@ -74,7 +74,20 @@ jobs:
           source config/crownos-mac.env
           git clone --branch "$CROWNOS_WORKSPACE_REF" --depth 1 --recurse-submodules --shallow-submodules \
             "$CROWNOS_WORKSPACE" "$RUNNER_TEMP/crownos"
-          git -C "$RUNNER_TEMP/crownos" submodule status | tee "$RUNNER_TEMP/crownos-submodules.txt"
+          # Components with fixes that are not upstream yet come from our branch.
+          grep -vE '^\s*(#|$)' config/component-overrides.list | while read -r name url branch; do
+            [ -d "$RUNNER_TEMP/crownos/$name" ] || { echo "::error::no component $name to override"; exit 1; }
+            rm -rf "${RUNNER_TEMP:?}/crownos/${name:?}"
+            git clone --branch "$branch" --depth 1 --recurse-submodules --shallow-submodules \
+              "$url" "$RUNNER_TEMP/crownos/$name"
+            echo "override: $name from $url $branch at $(git -C "$RUNNER_TEMP/crownos/$name" rev-parse --short HEAD)"
+          done
+          {
+            git -C "$RUNNER_TEMP/crownos" submodule status
+            grep -vE '^\s*(#|$)' config/component-overrides.list | while read -r name url branch; do
+              echo "override $(git -C "$RUNNER_TEMP/crownos/$name" rev-parse HEAD) $name ($url $branch)"
+            done
+          } | tee "$RUNNER_TEMP/crownos-submodules.txt"
 
       # A self-hosted runner keeps its cargo cache on disk between jobs instead,
       # so it never uploads gigabytes over a home connection.
@@ -107,6 +120,8 @@ jobs:
           cp "$RUNNER_TEMP/crownos-submodules.txt" out/packages/
           source "$RUNNER_TEMP/aurora/aurora.env"
           notes="CrownOS for Macs, aarch64 packages from $CROWNOS_WORKSPACE@$CROWNOS_WORKSPACE_REF, built against Aurora $AURORA_TAG."
+          overrides=$(grep -vE '^\s*(#|$)' config/component-overrides.list | awk '{print $1" from "$2" "$3}' | paste -sd';' -)
+          [ -n "$overrides" ] && notes+=$'\n\nBuilt from our branches: '"$overrides"
           [ -f out/packages/failed-components.txt ] &&
             notes+=$'\n\nNot built: '"$(paste -sd' ' out/packages/failed-components.txt)"
           tag="packages-$GITHUB_RUN_ID"

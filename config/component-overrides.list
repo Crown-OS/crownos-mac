@@ -1,0 +1,8 @@
+# Components built from our own branch instead of the workspace's submodule,
+# for fixes that are not upstream yet. One per line:
+#   <component> <git url> <branch>
+# Drop a line once its fix is merged upstream and the workspace points past it.
+
+# Renders on the GPU when the display controller has no renderer (Apple
+# silicon). Upstream: https://github.com/Crown-OS/crownpositor/pull/32
+crownpositor https://github.com/aarav50/crownpositor.git crownos-mac
