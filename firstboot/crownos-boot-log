@@ -65,6 +65,18 @@ collect() {
     ip link 2>&1
     nmcli device 2>&1
     mountpoint -q /sys/kernel/debug || mount -t debugfs none /sys/kernel/debug 2>/dev/null
+    # Whatever holds the display keeps the compositor from becoming its DRM
+    # master.
+    section "DISPLAY"
+    local dri
+    for dri in /dev/dri/*; do
+        echo "--- $dri"
+        find /proc/[0-9]*/fd -lname "$dri" 2>/dev/null | cut -d/ -f3 | sort -u | while read -r pid; do
+            echo "$pid $(tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null)"
+        done
+    done
+    loginctl list-sessions --no-pager 2>&1
+    loginctl show-seat seat0 --no-pager 2>&1 | grep -E 'ActiveSession|CanGraphical'
     section "N1 RADIO"
     local d
     for d in /sys/kernel/debug/apple_centauri/0000:*; do
@@ -83,6 +95,10 @@ collect() {
         echo "--- $name"
         tr -d '\000' <"/dev/${m##*/}"
     done
+    # A service's own error output is logged at info level, which the
+    # warnings section below leaves out.
+    section "CROWNOS SERVICES (this boot, all levels)"
+    journalctl -b --no-pager 2>&1 | grep -iE 'crown|contextd' | grep -v 'Failed with result' | tail -300
     section "JOURNAL (this boot, warnings and worse)"
     journalctl -b -p warning --no-pager 2>&1 | tail -400
     section "DMESG"

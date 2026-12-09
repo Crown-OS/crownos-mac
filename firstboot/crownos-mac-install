@@ -19,6 +19,7 @@ exec >>"$log_file" 2>&1
 echo "=== $(date --iso-8601=seconds) crownos-mac-install"
 
 splash_running=0
+plymouthd_started=0
 
 splash() {
     ((splash_running)) && plymouth "$@" 2>/dev/null
@@ -40,9 +41,16 @@ start_splash() {
     if [[ -e $plymouth_conf ]]; then cp -- "$plymouth_conf" "$run_dir/plymouthd.conf.saved"; fi
     printf '[Daemon]\nTheme=crownos-install\nShowDelay=0\n' >"$plymouth_conf"
     plymouth quit 2>/dev/null
-    if plymouthd --mode=updates --attach-to-session --pid-file="$run_dir/plymouthd.pid" &&
-        plymouth show-splash; then
-        splash_running=1
+    if plymouthd --mode=updates --attach-to-session --pid-file="$run_dir/plymouthd.pid"; then
+        # plymouthd holds the display from here, splash shown or not: a
+        # plymouthd left running keeps the desktop from taking the GPU.
+        plymouthd_started=1
+        if plymouth show-splash; then
+            splash_running=1
+        else
+            echo "warning: the splash did not show"
+            stop_splash
+        fi
     fi
     restore_plymouth_conf
 }
@@ -56,7 +64,8 @@ restore_plymouth_conf() {
 }
 
 stop_splash() {
-    splash quit
+    ((plymouthd_started)) && plymouth quit 2>/dev/null
+    plymouthd_started=0
     splash_running=0
 }
 
@@ -183,6 +192,8 @@ main() {
     echo $((attempts + 1)) >"$state_dir/attempts"
 
     write_pacman_conf
+    # However this ends, no plymouthd of ours outlives it.
+    trap stop_splash EXIT
     if ! command -v plymouthd >/dev/null; then
         { local_pacman -Sy && local_pacman -S --needed plymouth; } ||
             echo "warning: no splash, plymouth did not install"
