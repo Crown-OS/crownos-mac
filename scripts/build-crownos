@@ -50,6 +50,12 @@ build_with_own_pkgbuild() {
     (cd "$recipe_dir" && as_builder makepkg --ignorearch --nodeps --noconfirm --force)
 }
 
+# Launchers crownos-base installs, by file name.
+base_launchers=$(find "$workspace/crownos-iso/packaging/crownos-base/applications" -name '*.desktop' -printf '%f\n' 2>/dev/null | sort -u)
+base_ships_launcher() {
+    grep -qxF -- "$1" <<<"$base_launchers"
+}
+
 build_generic() {
     local component_dir=$1 name=$2 metadata features recipe_dir description license
     local -a locked=() binaries=() depends=()
@@ -61,8 +67,11 @@ build_generic() {
         locked=()
     fi
     metadata=$(cd "$component_dir" && as_builder cargo metadata --no-deps --format-version 1) || return 1
+    # xtask is a workspace's build helper, not a program to ship; several
+    # components have one, and two packages may not both own /usr/bin/xtask.
     mapfile -t binaries < <(jq -r --arg dir "$CARGO_TARGET_DIR/release" \
-        '.packages[].targets[] | select(.kind | index("bin")) | "\($dir)/\(.name)"' <<<"$metadata" | sort -u)
+        '.packages[].targets[] | select((.kind | index("bin")) and .name != "xtask") | "\($dir)/\(.name)"' \
+        <<<"$metadata" | sort -u)
     if ((${#binaries[@]} == 0)); then
         log "$name: library only, no package"
         return 0
@@ -91,11 +100,17 @@ build_generic() {
         echo "options=(!debug)"
         echo "package() {"
         echo "  install -Dm755 -t \"\$pkgdir/usr/bin\" ${binaries[*]@Q}"
-        if [[ -d $component_dir/data ]]; then
-            echo "  for desktop in ${component_dir@Q}/data/*.desktop; do"
-            echo "    if [[ -e \$desktop ]]; then install -Dm644 -t \"\$pkgdir/usr/share/applications\" \"\$desktop\"; fi"
-            echo "  done"
-        fi
+        # crownos-base ships some apps' launchers itself; a second copy here
+        # would make the two packages conflict.
+        local desktop
+        for desktop in "$component_dir"/data/*.desktop; do
+            [[ -e $desktop ]] || continue
+            if base_ships_launcher "${desktop##*/}"; then
+                log "$name: ${desktop##*/} comes from crownos-base"
+                continue
+            fi
+            echo "  install -Dm644 -t \"\$pkgdir/usr/share/applications\" ${desktop@Q}"
+        done
         echo "}"
     } >"$recipe_dir/PKGBUILD"
     chown -R builder: "$recipe_dir"
