@@ -66,7 +66,6 @@ collect() {
     nmcli device 2>&1
     mountpoint -q /sys/kernel/debug || mount -t debugfs none /sys/kernel/debug 2>/dev/null
     section "N1 RADIO"
-    systemctl status crownos-n1-start.service --no-pager 2>&1 | tail -15
     local d
     for d in /sys/kernel/debug/apple_centauri/0000:*; do
         echo "--- ${d##*/}"; cat "$d/status" 2>&1

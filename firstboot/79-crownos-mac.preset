@@ -1,3 +1,2 @@
 enable crownos-mac-install.service
 enable crownos-boot-log.service
-enable crownos-n1-start.service
