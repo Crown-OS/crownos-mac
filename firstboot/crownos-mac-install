@@ -86,7 +86,7 @@ local_pacman() {
 }
 
 install_packages() {
-    local total installed=0 line
+    local total installed=0 line result=
     mapfile -t wanted <"$repo_dir/install.list"
     total=$(wc -l <"$repo_dir/closure.list")
     ((total > 0)) || total=1
@@ -94,6 +94,10 @@ install_packages() {
     while IFS= read -r line; do
         echo "$line"
         case $line in
+        "pacman-exit "*)
+            # Kept here: when the loop ends, read has emptied $line.
+            result=${line#pacman-exit }
+            ;;
         "installing "* | "upgrading "* | "reinstalling "*)
             installed=$((installed + 1))
             local name=${line#* }
@@ -103,7 +107,7 @@ install_packages() {
             ;;
         esac
     done < <(local_pacman -S --needed "${wanted[@]}" 2>&1; echo "pacman-exit $?")
-    [[ $line == "pacman-exit 0" ]]
+    [[ $result == 0 ]]
 }
 
 owner_account() {
