@@ -163,6 +163,20 @@ configure_system() {
     if [[ -x /usr/lib/crownos/app-bundle ]]; then
         /usr/lib/crownos/app-bundle sync || echo "warning: app-bundle sync failed"
     fi
+    if [[ -e $repo_dir/pacman-ignore.conf ]]; then
+        # A pacman -S of stock mesa, linux-asahi and the like would replace
+        # Aurora's Mac builds; pacman.conf now holds them back.
+        # Leaving out what is installed, so an Aurora package can still take
+        # over one it replaces (update-aura replaces asahi-scripts).
+        {
+            grep '^#' -- "$repo_dir/pacman-ignore.conf"
+            sed -n 's/^IgnorePkg *= *//p' -- "$repo_dir/pacman-ignore.conf" | tr ' ' '\n' | awk NF | sort -u |
+                comm -23 - <(pacman -Qq | sort -u) | xargs -r -n 8 echo | sed 's/^/IgnorePkg = /'
+        } >/etc/pacman.d/crownos-ignore.conf
+        chmod 644 /etc/pacman.d/crownos-ignore.conf
+        grep -qxF 'Include = /etc/pacman.d/crownos-ignore.conf' /etc/pacman.conf ||
+            sed -i '/^\[options\]/a Include = /etc/pacman.d/crownos-ignore.conf' /etc/pacman.conf
+    fi
     if [[ -e $repo_dir/pacman-crownos.conf ]] && ! grep -q '^\[crownos\]' /etc/pacman.conf; then
         # Later CrownOS updates come from the CrownOS aarch64 repository.
         printf '\n' >>/etc/pacman.conf

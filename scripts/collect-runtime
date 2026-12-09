@@ -11,6 +11,7 @@
 #   install.list         what the first boot asks pacman to install
 #   closure.list         every package file, for the progress bar
 #   pacman-crownos.conf  the CrownOS update repository, added on first boot
+#   pacman-ignore.conf   IgnorePkg for the stock packages Aurora replaces
 
 set -euo pipefail
 shopt -s nullglob
@@ -91,4 +92,26 @@ cat >"$repo_dir/pacman-crownos.conf" <<EOF
 SigLevel = Optional TrustAll
 Server = https://github.com/$PUBLISH_REPO/releases/download/packages
 EOF
+# The stock Arch Linux ARM and Asahi packages that an Aurora package replaces
+# under another name: mesa for mesa-aurora, linux-asahi for linux-aurora,
+# m1n1 for aura and so on. One of them installed by name, or pulled in, would
+# swap out Aurora's Mac support, so pacman refuses them unless asked twice.
+# Aurora's own packages are not listed: they keep updating, from [aurora],
+# which pacman.conf lists first.
+mapfile -t aurora_pkgs < <(pacman -Slq aurora | sort -u)
+mapfile -t ignore < <(
+    bsdtar -xOf /var/lib/pacman/sync/aurora.db --include '*/desc' |
+        awk '/^%/ { keep = ($0 == "%CONFLICTS%" || $0 == "%PROVIDES%" || $0 == "%REPLACES%"); next }
+             keep && NF' |
+        sed -E 's/[<>=].*//' | sort -u |
+        comm -23 - <(printf '%s\n' "${aurora_pkgs[@]}") |
+        comm -12 - <(pacman -Slq core extra alarm asahi-alarm 2>/dev/null | sort -u)
+)
+((${#ignore[@]})) || die "found no stock packages that Aurora replaces; is [aurora] synced?"
+{
+    echo "# Stock packages that Aurora replaces with its own Mac builds (scripts/collect-runtime)."
+    echo "# Installing one would remove Aurora's; pacman asks before it does."
+    printf '%s\n' "${ignore[@]}" | xargs -n 8 echo | sed 's/^/IgnorePkg = /'
+} >"$repo_dir/pacman-ignore.conf"
+log "pacman ignores ${#ignore[@]} stock packages that Aurora replaces"
 log "local repository: $(wc -l <"$repo_dir/closure.list") packages, $(du -sh -- "$repo_dir" | cut -f1)"
