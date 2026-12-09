@@ -77,9 +77,12 @@ Server = file://$repo_dir
 EOF
 }
 
+# The repository doubles as the package cache: pacman finds every package
+# already there and installs it in place, instead of copying each one into a
+# cache it needs to exist first (and /run, in memory, is too small for it).
 local_pacman() {
     pacman --config "$run_dir/pacman.conf" --noconfirm --noprogressbar \
-        --dbpath /var/lib/pacman --cachedir "$run_dir/cache" "$@"
+        --dbpath /var/lib/pacman --cachedir "$repo_dir" "$@"
 }
 
 install_packages() {
