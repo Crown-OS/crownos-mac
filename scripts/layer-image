@@ -65,6 +65,11 @@ install -Dm644 -t "$mount_point/usr/lib/systemd/system" \
     "$firstboot/crownos-boot-log.service" "$firstboot/crownos-boot-log-failure.service"
 ln -sfn /usr/lib/systemd/system/crownos-boot-log.service \
     "$mount_point/etc/systemd/system/multi-user.target.wants/crownos-boot-log.service"
+# N1 Wi-Fi on M5 Macs until linux-aurora starts the radio itself.
+install -Dm755 "$firstboot/crownos-n1-start" "$mount_point/usr/lib/crownos-mac/crownos-n1-start"
+install -Dm644 -t "$mount_point/usr/lib/systemd/system" "$firstboot/crownos-n1-start.service"
+ln -sfn /usr/lib/systemd/system/crownos-n1-start.service \
+    "$mount_point/etc/systemd/system/multi-user.target.wants/crownos-n1-start.service"
 install -d "$mount_point/etc/systemd/system/emergency.target.wants"
 ln -sfn /usr/lib/systemd/system/crownos-boot-log-failure.service \
     "$mount_point/etc/systemd/system/emergency.target.wants/crownos-boot-log-failure.service"

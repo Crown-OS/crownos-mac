@@ -1,0 +1,50 @@
+#!/bin/bash
+# Starts the N1 Wi-Fi and Bluetooth radio on M5 Macs. The apple_centauri driver
+# in the current linux-aurora only creates debugfs entries at probe; the radio
+# comes up after three writes to rom_boot (ROM boot, port cycle, IPC start).
+# aurora-silicon/linux#4624 makes the driver do this itself at probe: on a
+# kernel with it, the interface appears on its own and this does nothing.
+# Remove this once linux-aurora carries that change.
+
+set -uo pipefail
+shopt -s nullglob
+
+readonly debugfs=/sys/kernel/debug
+readonly wait_seconds=15
+
+# Whether apple_centauri has registered a network interface.
+radio_up() {
+    local link
+    for link in /sys/class/net/*/device/driver; do
+        [[ $(basename "$(readlink -f "$link")") == apple_centauri* ]] && return 0
+    done
+    return 1
+}
+
+modprobe -q pcie-apple-msi 2>/dev/null
+modprobe -q apple_centauri || { echo "crownos-n1-start: no apple_centauri module"; exit 0; }
+mountpoint -q "$debugfs" || mount -t debugfs none "$debugfs" || exit 0
+
+devices=("$debugfs"/apple_centauri/0000:*)
+((${#devices[@]})) || { echo "crownos-n1-start: no N1 radio"; exit 0; }
+
+# A kernel that boots the radio at probe needs a moment to do it.
+for ((i = 0; i < wait_seconds; i++)); do
+    radio_up && { echo "crownos-n1-start: the kernel started the radio"; exit 0; }
+    sleep 1
+done
+
+for d in "${devices[@]}"; do
+    for step in 1 2 3; do
+        echo "$step" >"$d/rom_boot" || { echo "crownos-n1-start: ${d##*/} step $step failed"; break; }
+        sleep 1
+    done
+    echo "crownos-n1-start: ${d##*/}: $(tr '\n' ' ' <"$d/status" 2>/dev/null)"
+done
+
+for ((i = 0; i < wait_seconds; i++)); do
+    radio_up && { echo "crownos-n1-start: radio up"; exit 0; }
+    sleep 1
+done
+echo "crownos-n1-start: no Wi-Fi interface after the start sequence"
+exit 0

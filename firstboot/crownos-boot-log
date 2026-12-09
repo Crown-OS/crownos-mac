@@ -13,22 +13,43 @@ reason=${1:-boot}
 
 section() { printf '\n=== %s ===\n' "$1"; }
 
+# The root= this kernel booted with, e.g. UUID=c74f3520-...
+booted_root() {
+    local arg
+    for arg in $(</proc/cmdline); do
+        [[ $arg == root=* ]] && { echo "${arg#root=}"; return 0; }
+    done
+    echo "UUID=$(findmnt -no UUID /)"
+}
+
+# Where the partition is mounted already, if it is.
+mounted_at() {
+    findmnt -rno TARGET -S "$1" | head -n1
+}
+
 # The Mac may hold several installations, each with its own EFI partition. Ours
 # is the one whose limine.conf boots this root filesystem.
 find_esp() {
-    local root_uuid dev mnt
-    root_uuid=$(findmnt -no UUID /) || return 1
+    local root dev type at mnt found=1
+    root=$(booted_root)
+    [[ -n $root ]] || return 1
     mnt=$(mktemp -d)
     while read -r dev type; do
-        [[ $type == "$esp_type" ]] || continue
-        mount -o ro "$dev" "$mnt" 2>/dev/null || continue
-        if grep -qs "root=UUID=$root_uuid" "$mnt/limine.conf"; then
-            umount "$mnt"; rmdir "$mnt"; echo "$dev"; return 0
+        [[ ${type,,} == "$esp_type" ]] || continue
+        at=$(mounted_at "$dev")
+        if [[ -z $at ]]; then
+            mount -o ro "$dev" "$mnt" 2>/dev/null || continue
+            at=$mnt
         fi
-        umount "$mnt"
+        grep -qs -- "root=$root" "$at/limine.conf" && found=0
+        [[ $at == "$mnt" ]] && umount "$mnt"
+        if ((found == 0)); then
+            echo "$dev"
+            break
+        fi
     done < <(lsblk -lnpo PATH,PARTTYPE)
     rmdir "$mnt"
-    return 1
+    return "$found"
 }
 
 collect() {
@@ -43,8 +64,14 @@ collect() {
     section "NETWORK"
     ip link 2>&1
     nmcli device 2>&1
-    section "DEFERRED DEVICES"
     mountpoint -q /sys/kernel/debug || mount -t debugfs none /sys/kernel/debug 2>/dev/null
+    section "N1 RADIO"
+    systemctl status crownos-n1-start.service --no-pager 2>&1 | tail -15
+    local d
+    for d in /sys/kernel/debug/apple_centauri/0000:*; do
+        echo "--- ${d##*/}"; cat "$d/status" 2>&1
+    done
+    section "DEFERRED DEVICES"
     cat /sys/kernel/debug/devices_deferred 2>&1
     # aura exports its stage logs as phram MTD devices (dt_setup_mtd_phram).
     section "AURA LOG"
@@ -64,10 +91,18 @@ collect() {
 }
 
 main() {
-    local esp mnt dir name
+    local esp mnt dir name own=0
     esp=$(find_esp) || { echo "crownos-boot-log: no EFI partition boots this system"; exit 0; }
-    mnt=$(mktemp -d)
-    mount "$esp" "$mnt" || { rmdir "$mnt"; exit 0; }
+    mnt=$(mounted_at "$esp")
+    if [[ -n $mnt ]] && ! grep -qw rw <<<"$(findmnt -rno OPTIONS -S "$esp")"; then
+        echo "crownos-boot-log: $esp is mounted read-only at $mnt"
+        exit 0
+    fi
+    if [[ -z $mnt ]]; then
+        mnt=$(mktemp -d)
+        mount "$esp" "$mnt" || { rmdir "$mnt"; exit 0; }
+        own=1
+    fi
     dir=$mnt/crownos-logs
     mkdir -p "$dir"
     name=$(date +%Y%m%d-%H%M%S)-$reason.txt
@@ -78,8 +113,11 @@ main() {
         printf '%s\n' "${logs[@]}" | sort | head -n $((${#logs[@]} - keep)) | xargs -r rm -f --
     fi
     sync
-    umount "$mnt"
-    rmdir "$mnt"
+    if ((own)); then
+        umount "$mnt"
+        rmdir "$mnt"
+    fi
+    echo "crownos-boot-log: saved crownos-logs/$name on $esp"
 }
 
 main
