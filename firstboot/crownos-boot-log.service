@@ -1,0 +1,15 @@
+[Unit]
+Description=Save CrownOS boot diagnostics to the EFI partition
+Documentation=https://github.com/Crown-OS/crownos-mac
+# Late, so the log shows how far the boot got: after the CrownOS first-boot
+# install and the network. crownos-boot-log-failure.service saves one too
+# when the boot stops short of this.
+After=multi-user.target crownos-mac-install.service NetworkManager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/crownos-mac/crownos-boot-log boot
+TimeoutStartSec=2min
+
+[Install]
+WantedBy=multi-user.target

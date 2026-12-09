@@ -1,0 +1,13 @@
+[Unit]
+Description=Save CrownOS boot diagnostics after a failed start
+Documentation=https://github.com/Crown-OS/crownos-mac
+# Started by OnFailure= of the units that decide whether CrownOS comes up, and
+# by emergency.target, so a boot that never reaches multi-user still leaves a
+# log for macOS to read.
+DefaultDependencies=no
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/crownos-mac/crownos-boot-log failure
+TimeoutStartSec=2min

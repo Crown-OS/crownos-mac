@@ -58,6 +58,16 @@ install -d "$mount_point/etc/systemd/system/multi-user.target.wants"
 ln -sfn /usr/lib/systemd/system/crownos-mac-install.service \
     "$mount_point/etc/systemd/system/multi-user.target.wants/crownos-mac-install.service"
 install -Dm644 -t "$mount_point/usr/share/plymouth/themes/crownos-install" "$firstboot"/theme/*
+# Boot diagnostics on the EFI partition, for Report a Problem from macOS: every
+# boot, and a boot that stops in emergency mode or a failed first-boot install.
+install -Dm755 "$firstboot/crownos-boot-log" "$mount_point/usr/lib/crownos-mac/crownos-boot-log"
+install -Dm644 -t "$mount_point/usr/lib/systemd/system" \
+    "$firstboot/crownos-boot-log.service" "$firstboot/crownos-boot-log-failure.service"
+ln -sfn /usr/lib/systemd/system/crownos-boot-log.service \
+    "$mount_point/etc/systemd/system/multi-user.target.wants/crownos-boot-log.service"
+install -d "$mount_point/etc/systemd/system/emergency.target.wants"
+ln -sfn /usr/lib/systemd/system/crownos-boot-log-failure.service \
+    "$mount_point/etc/systemd/system/emergency.target.wants/crownos-boot-log-failure.service"
 install -d -m755 "$mount_point/var/lib/crownos-mac"
 cp -R --no-preserve=ownership -- "$repo_dir" "$mount_point/var/lib/crownos-mac/repo"
 chown -R 0:0 "$mount_point/var/lib/crownos-mac"

@@ -10,6 +10,7 @@ ConditionPathExists=!/var/lib/aurora/firstboot/pending
 After=aurora-firstboot.service local-fs.target systemd-vconsole-setup.service plymouth-start.service
 Before=getty@tty1.service display-manager.service plymouth-quit.service plymouth-quit-wait.service
 RequiresMountsFor=/var/lib/crownos-mac
+OnFailure=crownos-boot-log-failure.service
 
 [Service]
 Type=oneshot

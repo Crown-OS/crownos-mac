@@ -14,7 +14,7 @@ jobs:
       - name: Shell scripts
         run: shellcheck -x -S warning scripts/fetch-aurora scripts/layer-image scripts/export-root
           scripts/prepare-build-root scripts/build-crownos scripts/build-crownos-base scripts/collect-runtime
-          firstboot/crownos-mac-install
+          firstboot/crownos-mac-install firstboot/crownos-boot-log
       - name: Python
         run: python3 -m unittest discover -s tests -v
       - name: The pinned keys are raw Ed25519 keys

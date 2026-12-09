@@ -1,0 +1,86 @@
+#!/bin/bash
+# Saves this boot's diagnostics to /crownos-logs on this system's EFI
+# partition, which macOS can mount, so a boot that goes wrong can still be
+# reported from macOS (CrownOS Installer > Report a Problem). Keeps the newest
+# $keep logs. It never fails the boot.
+
+set -uo pipefail
+shopt -s nullglob
+
+readonly keep=10
+readonly esp_type=c12a7328-f81f-11d2-ba4b-00a0c93ec93b
+reason=${1:-boot}
+
+section() { printf '\n=== %s ===\n' "$1"; }
+
+# The Mac may hold several installations, each with its own EFI partition. Ours
+# is the one whose limine.conf boots this root filesystem.
+find_esp() {
+    local root_uuid dev mnt
+    root_uuid=$(findmnt -no UUID /) || return 1
+    mnt=$(mktemp -d)
+    while read -r dev type; do
+        [[ $type == "$esp_type" ]] || continue
+        mount -o ro "$dev" "$mnt" 2>/dev/null || continue
+        if grep -qs "root=UUID=$root_uuid" "$mnt/limine.conf"; then
+            umount "$mnt"; rmdir "$mnt"; echo "$dev"; return 0
+        fi
+        umount "$mnt"
+    done < <(lsblk -lnpo PATH,PARTTYPE)
+    rmdir "$mnt"
+    return 1
+}
+
+collect() {
+    section "BOOT ($reason)"
+    date --iso-8601=seconds; uname -a
+    cat /usr/lib/crownos-mac/release 2>&1
+    section "FAILED UNITS"
+    systemctl --failed --no-pager 2>&1
+    section "CROWNOS FIRST BOOT"
+    ls -la /var/lib/crownos-mac 2>&1
+    tail -200 /var/log/crownos-mac-install.log 2>&1
+    section "NETWORK"
+    ip link 2>&1
+    nmcli device 2>&1
+    section "DEFERRED DEVICES"
+    mountpoint -q /sys/kernel/debug || mount -t debugfs none /sys/kernel/debug 2>/dev/null
+    cat /sys/kernel/debug/devices_deferred 2>&1
+    # aura exports its stage logs as phram MTD devices (dt_setup_mtd_phram).
+    section "AURA LOG"
+    modprobe phram 2>/dev/null
+    local m name
+    for m in /sys/class/mtd/mtd*; do
+        [[ $m == *ro ]] && continue
+        name=$(cat "$m/name" 2>/dev/null)
+        [[ $name == aura_stage*.log ]] || continue
+        echo "--- $name"
+        tr -d '\000' <"/dev/${m##*/}"
+    done
+    section "JOURNAL (this boot, warnings and worse)"
+    journalctl -b -p warning --no-pager 2>&1 | tail -400
+    section "DMESG"
+    dmesg 2>&1 | grep -v 'RTKit:  +'
+}
+
+main() {
+    local esp mnt dir name
+    esp=$(find_esp) || { echo "crownos-boot-log: no EFI partition boots this system"; exit 0; }
+    mnt=$(mktemp -d)
+    mount "$esp" "$mnt" || { rmdir "$mnt"; exit 0; }
+    dir=$mnt/crownos-logs
+    mkdir -p "$dir"
+    name=$(date +%Y%m%d-%H%M%S)-$reason.txt
+    collect >"$dir/$name" 2>&1
+    # Newest first by name; drop everything past $keep.
+    local logs=("$dir"/*.txt)
+    if ((${#logs[@]} > keep)); then
+        printf '%s\n' "${logs[@]}" | sort | head -n $((${#logs[@]} - keep)) | xargs -r rm -f --
+    fi
+    sync
+    umount "$mnt"
+    rmdir "$mnt"
+}
+
+main
+exit 0
