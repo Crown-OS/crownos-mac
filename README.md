@@ -1,7 +1,7 @@
 # CrownOS for Apple Silicon Macs
 
 Builds the CrownOS image that the **CrownOS Installer** app
-([crownos-mac-installer](https://github.com/aarav50/crownos-mac-installer)) installs on an Apple
+([crownos-mac-installer](https://github.com/Crown-OS/crownos-mac-installer)) installs on an Apple
 Silicon Mac.
 
 CrownOS runs on top of [Aurora Silicon](https://github.com/aurora-silicon)'s Aurora Alarm image.

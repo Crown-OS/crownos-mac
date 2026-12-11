@@ -16,8 +16,8 @@ Set up once (Docker Desktop with Start when you sign in turned on, and about
 docker build -t crownos-runner runner/
 docker run -d --name crownos-runner --restart unless-stopped --privileged \
   -v crownos-runner:/runner -v crownos-runner-docker:/var/lib/docker \
-  -e REPO_URL=https://github.com/aarav50/crownos-mac \
-  -e RUNNER_TOKEN="$(gh api -X POST repos/aarav50/crownos-mac/actions/runners/registration-token -q .token)" \
+  -e REPO_URL=https://github.com/Crown-OS/crownos-mac \
+  -e RUNNER_TOKEN="$(gh api -X POST repos/Crown-OS/crownos-mac/actions/runners/registration-token -q .token)" \
   crownos-runner
 ```
 

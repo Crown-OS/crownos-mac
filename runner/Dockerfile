@@ -1,4 +1,4 @@
-# GitHub Actions runner for aarav50/crownos-mac on this Mac. It runs its own
+# GitHub Actions runner for Crown-OS/crownos-mac on this Mac. It runs its own
 # Docker daemon (the workflows bind-mount $PWD and $RUNNER_TEMP into build
 # containers) and needs --privileged for losetup and btrfs mounts.
 FROM ubuntu:24.04

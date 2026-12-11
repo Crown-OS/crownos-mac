@@ -6,3 +6,8 @@
 # Renders on the GPU when the display controller has no renderer (Apple
 # silicon). Upstream: https://github.com/Crown-OS/crownpositor/pull/32
 crownpositor https://github.com/aarav50/crownpositor.git crownos-mac
+
+# CrownConnect's shared protocol and Linux file-sharing components. The
+# companion iPhone client and Mac-specific patches are in aarav50/crownos-mac-fileshare.
+ffsp-protocol https://github.com/aarav50/ffsp-protocol.git main
+fileshare-linux https://github.com/aarav50/fileshare-linux.git main
