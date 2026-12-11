@@ -50,12 +50,14 @@ and the next start tries again (three times).
 ## One-time setup
 
 ```sh
-python3 scripts/make-catalog-key.py   # writes keys/crownos-catalog.ed25519.pub, prints the secret
+python3 scripts/make-catalog-key.py   # writes the public key and prints the private seed
 ```
 
-- Store the printed line as the repository secret `CROWNOS_CATALOG_KEY` and in a password
-  manager. Losing it means installed apps cannot trust new catalogs.
-- Commit `keys/crownos-catalog.ed25519.pub`, and copy it into crownos-mac-installer (see its
+- Store the printed private seed in the GitHub Actions secret `CROWNOS_CATALOG_KEY` and in a
+  password manager. Never commit the private seed. This repository already has the Actions secret.
+  Losing it means installed apps cannot trust new catalogs.
+- `keys/crownos-catalog.ed25519.pub` is the public trust key, so it belongs in the repo. Copy it
+  into crownos-mac-installer (see its
   README: `keys/`, `macOS/Release/trust-root.ed25519.pub`, the fingerprint in
   `macOS/Packaging/identity.conf`, then regenerate `release.json`).
 - Run `CrownOS packages` once, then `CrownOS image`.

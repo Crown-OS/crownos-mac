@@ -11,6 +11,9 @@
 # It runs every hour and does nothing unless Aurora published a new image or
 # packages.yml published new CrownOS packages since the last image.
 #
+# `packages.yml` applies the crownos-mac-patches repository before compiling
+# the workspace. This workflow layers those published packages into the image.
+#
 # Secrets:
 #   CROWNOS_CATALOG_KEY  base64 raw Ed25519 seed (scripts/make-catalog-key.py)
 name: CrownOS image
