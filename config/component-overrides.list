@@ -3,11 +3,6 @@
 #   <component> <git url> <branch>
 # Drop a line once its fix is merged upstream and the workspace points past it.
 
-# Renders on the GPU when the display controller has no renderer (Apple
-# silicon). Upstream: https://github.com/Crown-OS/crownpositor/pull/32
-crownpositor https://github.com/aarav50/crownpositor.git crownos-mac
-
-# CrownConnect's shared protocol and Linux file-sharing components. The
-# companion iPhone client and Mac-specific patches are in aarav50/crownos-mac-fileshare.
-ffsp-protocol https://github.com/aarav50/ffsp-protocol.git main
-fileshare-linux https://github.com/aarav50/fileshare-linux.git main
+# Current unmerged Mac fixes are applied from CROWNOS_MAC_PATCHES_REPO by
+# .github/workflows/packages.yml. Add a component override here only when a
+# fix cannot be represented as a patch in that official repository.

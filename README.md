@@ -9,6 +9,10 @@ This repository does not rebuild that image and carries no Mac hardware patches:
 kernel, the GPU drivers, the boot chain and the first-boot setup, and fixes hardware upstream. It
 only adds a thin CrownOS layer, so every new Aurora image gets CrownOS without work here.
 
+The iPhone client is in [CrownOS iOS file sharing](https://github.com/Crown-OS/crownos-ios-fileshare).
+Unmerged compositor and file-sharing fixes for the Mac image are maintained in
+[CrownOS Mac patches](https://github.com/Crown-OS/crownos-mac-patches).
+
 ## How it works
 
 1. **CrownOS packages** (`.github/workflows/packages.yml`, daily and on dispatch). Clones the
@@ -62,6 +66,8 @@ python3 scripts/make-catalog-key.py   # writes keys/crownos-catalog.ed25519.pub,
   the installer profile id (`crownos-desktop`) and the boot packages the first boot never upgrades.
 - `config/build-packages.list`: build dependencies. Add one when a component fails to link.
 - `config/skip-components.list`: workspace submodules that are not built.
+- `config/component-overrides.list`: exceptional component overrides. Current Mac fixes are applied
+  from `CROWNOS_MAC_PATCHES_REPO` before the package build.
 - `config/exclude-packages.list`: `desktop.list` packages that do not belong on a Mac.
 
 ## Checks

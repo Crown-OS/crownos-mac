@@ -74,7 +74,10 @@ jobs:
           source config/crownos-mac.env
           git clone --branch "$CROWNOS_WORKSPACE_REF" --depth 1 --recurse-submodules --shallow-submodules \
             "$CROWNOS_WORKSPACE" "$RUNNER_TEMP/crownos"
-          # Components with fixes that are not upstream yet come from our branch.
+          git clone --depth 1 "https://github.com/$CROWNOS_MAC_PATCHES_REPO.git" \
+            "$RUNNER_TEMP/crownos-mac-patches"
+          "$RUNNER_TEMP/crownos-mac-patches/crownos-mac-fixes/apply.sh" "$RUNNER_TEMP/crownos"
+          # Optional component overrides may replace a patch-applied component.
           grep -vE '^\s*(#|$)' config/component-overrides.list | while read -r name url branch; do
             [ -d "$RUNNER_TEMP/crownos/$name" ] || { echo "::error::no component $name to override"; exit 1; }
             rm -rf "${RUNNER_TEMP:?}/crownos/${name:?}"
