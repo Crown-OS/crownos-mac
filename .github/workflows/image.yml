@@ -53,6 +53,7 @@ jobs:
 
       - name: Is there anything new?
         id: inputs
+        shell: bash
         run: |
           source config/crownos-mac.env
           aurora_tag='${{ inputs.aurora-tag }}'
@@ -61,8 +62,8 @@ jobs:
               --jq "[.[] | select(.isDraft | not) | select(.tagName | startswith(\"payload-$AURORA_PROFILE-\"))]
                     | sort_by(.createdAt) | last | .tagName // empty")
           fi
-          packages_tag=$(gh release list --limit 100 --json tagName,createdAt \
-            --jq '[.[] | select(.tagName | startswith("packages-"))] | sort_by(.createdAt) | last | .tagName // empty')
+          packages_tag=$(gh release list --limit 100 --json tagName,publishedAt,isDraft \
+            | jq -r -f scripts/select-package-release.jq)
           [ -n "$aurora_tag" ] || { echo "::error::no Aurora payload release"; exit 1; }
           [ -n "$packages_tag" ] || { echo "::notice::no CrownOS packages yet; run packages.yml"; echo "build=false" >>"$GITHUB_OUTPUT"; exit 0; }
           stamp="aurora=$aurora_tag packages=$packages_tag"
