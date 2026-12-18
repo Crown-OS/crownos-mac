@@ -1,0 +1,19 @@
+arch = "aarch64"
+label = "Apple Silicon Linux"
+baseline = "mac-arm64"
+baseline_flags = "-march=armv8-a -mtune=generic"
+
+[profiles]
+mac-arm64 = "baseline"
+mac-m1 = "apple_m1"
+mac-m2 = "apple_m2"
+mac-m3 = "apple_m3"
+mac-m4 = "apple_m4"
+
+# Match the SoC string, not a marketing name or the host architecture alone.
+[device_tree]
+mac-arm64 = ["apple,t*"]
+mac-m1 = ["apple,t8103", "apple,t6000", "apple,t6001", "apple,t6002"]
+mac-m2 = ["apple,t8112", "apple,t6020", "apple,t6021", "apple,t6022"]
+mac-m3 = ["apple,t8122", "apple,t6030", "apple,t6031", "apple,t6034"]
+mac-m4 = ["apple,t8132", "apple,t6040", "apple,t6041"]

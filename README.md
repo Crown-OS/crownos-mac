@@ -13,6 +13,17 @@ The iPhone client is in [CrownOS iOS file sharing](https://github.com/Crown-OS/c
 Unmerged compositor and file-sharing fixes for the Mac image are maintained in
 [CrownOS Mac patches](https://github.com/Crown-OS/crownos-mac-patches).
 
+## Existing Apple Silicon Linux systems
+
+The separate `profiles-v*` releases contain the Linux profile assistant and
+optimized binaries for all three platforms. For a Mac, start with
+`mac-arm64` or select `mac-m1` through `mac-m4` for a supported SoC. See
+[the profile guide](https://github.com/Crown-OS/crownos/blob/main/platforms/README.md).
+`platform.toml` selects board identifiers. `config/build.patch` sets the
+linker page alignment for 16 KiB kernels. The build uses the same package
+exclusions as the Aurora image. Profile releases leave the latest installer
+image in place.
+
 ## How it works
 
 1. **CrownOS packages** (`.github/workflows/packages.yml`, daily and on dispatch). Clones the
