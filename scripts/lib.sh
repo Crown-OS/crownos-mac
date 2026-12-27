@@ -29,3 +29,16 @@ require_tools() {
 read_list() {
     grep -Ev '^[[:space:]]*(#|$)' "$1"
 }
+
+# A mirror can serve a database and its detached signature from different
+# updates. Force a fresh download on retries and require normal verification.
+sync_databases() {
+    local delay
+    pacman -Sy --noconfirm && return 0
+    for delay in 15 45 90; do
+        log "Database sync failed, refreshing all databases in ${delay}s"
+        sleep "$delay"
+        pacman -Syy --noconfirm && return 0
+    done
+    die "Could not synchronize verified package databases"
+}

@@ -26,7 +26,7 @@ repo_dir=$(realpath -- "$repo_dir")
 
 pacman-key --init
 pacman-key --populate
-pacman -Sy --noconfirm
+sync_databases
 
 crownos_files=("$packages_dir"/*.pkg.tar.*)
 crownos_files=("${crownos_files[@]%.sig}")
