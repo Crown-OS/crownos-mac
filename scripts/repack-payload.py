@@ -18,6 +18,7 @@ import json
 import shutil
 import sys
 import zipfile
+from contextlib import ExitStack
 from pathlib import Path
 
 PART_BYTES = 1 << 30
@@ -44,13 +45,17 @@ def copy_members(source: Path, root_image: Path, destination: Path) -> None:
 
 
 def split(payload: Path) -> tuple[int, str]:
+    prefix = f"{payload.name}.part"
+    if any(path.name.startswith(prefix) for path in payload.parent.iterdir()):
+        raise FileExistsError(f"Parts for {payload.name} already exist. Use a fresh output directory.")
     digest = hashlib.sha256()
     size = payload.stat().st_size
-    with payload.open("rb") as stream:
+    with ExitStack() as incomplete, payload.open("rb") as stream:
         for index, offset in enumerate(range(0, size, PART_BYTES)):
             remaining = min(PART_BYTES, size - offset)
-            part = payload.with_name(f"{payload.name}.part{index:02d}")
-            with part.open("wb") as output:
+            part = payload.with_name(f"{prefix}{index:02d}")
+            with part.open("xb") as output:
+                incomplete.callback(part.unlink, missing_ok=True)
                 while remaining:
                     block = stream.read(min(COPY_BYTES, remaining))
                     if not block:
@@ -60,7 +65,8 @@ def split(payload: Path) -> tuple[int, str]:
                     remaining -= len(block)
         if stream.read(1):
             raise OSError("payload grew during the split")
-    payload.unlink()
+        payload.unlink()
+        incomplete.pop_all()
     return size, digest.hexdigest()
 
 

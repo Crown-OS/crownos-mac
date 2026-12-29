@@ -10,6 +10,7 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
@@ -58,6 +59,31 @@ def fake_aurora(directory: Path) -> tuple[Path, Path, dict]:
 
 
 class PayloadTest(unittest.TestCase):
+    def test_reusing_a_release_cannot_mix_new_and_old_parts(self):
+        with tempfile.TemporaryDirectory() as temporary, patch.object(repack, "PART_BYTES", 8):
+            payload = Path(temporary) / "fixture.zip"
+            original = bytes(range(19))
+            payload.write_bytes(original)
+            repack.split(payload)
+            payload.write_bytes(b"shorter")
+            with self.assertRaises(FileExistsError):
+                repack.split(payload)
+            parts = sorted(payload.parent.glob("fixture.zip.part*"))
+            self.assertEqual(b"".join(part.read_bytes() for part in parts), original)
+            self.assertEqual(payload.read_bytes(), b"shorter")
+
+    def test_a_changed_payload_leaves_no_partial_release(self):
+        for initial_size in (9, 11):
+            with self.subTest(initial_size=initial_size), tempfile.TemporaryDirectory() as temporary:
+                payload = Path(temporary) / "fixture.zip"
+                payload.write_bytes(b"0123456789")
+                with (patch.object(repack, "PART_BYTES", 8),
+                      patch.object(Path, "stat", return_value=SimpleNamespace(st_size=initial_size)),
+                      self.assertRaises(OSError)):
+                    repack.split(payload)
+                self.assertEqual(payload.read_bytes(), b"0123456789")
+                self.assertEqual(list(payload.parent.glob("fixture.zip.part*")), [])
+
     def test_split_keeps_exact_parts_and_the_final_partial_part(self):
         for size in (8, 9, 16, 19):
             with self.subTest(size=size), tempfile.TemporaryDirectory() as temporary:
