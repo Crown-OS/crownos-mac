@@ -44,16 +44,20 @@ def copy_members(source: Path, root_image: Path, destination: Path) -> None:
                 shutil.copyfileobj(reader, writer, COPY_BYTES)
 
 
-def split(payload: Path) -> tuple[int, str]:
+def check_destination(payload: Path) -> None:
     prefix = f"{payload.name}.part"
     if any(path.name.startswith(prefix) for path in payload.parent.iterdir()):
         raise FileExistsError(f"Parts for {payload.name} already exist. Use a fresh output directory.")
+
+
+def split(payload: Path) -> tuple[int, str]:
+    check_destination(payload)
     digest = hashlib.sha256()
     size = payload.stat().st_size
     with ExitStack() as incomplete, payload.open("rb") as stream:
         for index, offset in enumerate(range(0, size, PART_BYTES)):
             remaining = min(PART_BYTES, size - offset)
-            part = payload.with_name(f"{prefix}{index:02d}")
+            part = payload.with_name(f"{payload.name}.part{index:02d}")
             with part.open("xb") as output:
                 incomplete.callback(part.unlink, missing_ok=True)
                 while remaining:
@@ -104,6 +108,7 @@ def main(argv: list[str]) -> int:
     arguments.output.mkdir(parents=True, exist_ok=True)
     package = f"{arguments.profile}-{arguments.release_id}.zip"
     payload = arguments.output / package
+    check_destination(payload)
     copy_members(arguments.aurora_zip, arguments.root_image, payload)
     size, digest = split(payload)
 

@@ -59,6 +59,25 @@ def fake_aurora(directory: Path) -> tuple[Path, Path, dict]:
 
 
 class PayloadTest(unittest.TestCase):
+    def test_repeated_local_release_stops_before_rebuilding_the_zip(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            source, metadata, _ = fake_aurora(directory)
+            root_image = directory / "root.img"
+            root_image.write_bytes(b"first build")
+            output = directory / "out"
+            arguments = ["--aurora-zip", str(source), "--aurora-metadata", str(metadata),
+                         "--root-image", str(root_image), "--profile", "desktop",
+                         "--title", "CrownOS", "--release-id", "local", "--output", str(output)]
+            self.assertEqual(repack.main(arguments), 0)
+            original = {file.name: file.read_bytes() for file in output.iterdir()}
+            root_image.write_bytes(b"second build")
+            with patch.object(repack, "copy_members", wraps=repack.copy_members) as copy:
+                with self.assertRaises(FileExistsError):
+                    repack.main(arguments)
+                copy.assert_not_called()
+            self.assertEqual({file.name: file.read_bytes() for file in output.iterdir()}, original)
+
     def test_reusing_a_release_cannot_mix_new_and_old_parts(self):
         with tempfile.TemporaryDirectory() as temporary, patch.object(repack, "PART_BYTES", 8):
             payload = Path(temporary) / "fixture.zip"
