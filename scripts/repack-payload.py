@@ -21,6 +21,7 @@ import zipfile
 from pathlib import Path
 
 PART_BYTES = 1 << 30
+COPY_BYTES = 1 << 20
 ROOT_MEMBER = "root.img"
 
 
@@ -39,22 +40,26 @@ def copy_members(source: Path, root_image: Path, destination: Path) -> None:
             copied.external_attr = info.external_attr
             copied.compress_type = zipfile.ZIP_DEFLATED
             with original.open(info) as reader, payload.open(copied, "w", force_zip64=True) as writer:
-                shutil.copyfileobj(reader, writer, 1 << 20)
+                shutil.copyfileobj(reader, writer, COPY_BYTES)
 
 
 def split(payload: Path) -> tuple[int, str]:
     digest = hashlib.sha256()
-    size = 0
-    index = 0
+    size = payload.stat().st_size
     with payload.open("rb") as stream:
-        while True:
-            block = stream.read(PART_BYTES)
-            if not block:
-                break
-            digest.update(block)
-            size += len(block)
-            payload.with_name(f"{payload.name}.part{index:02d}").write_bytes(block)
-            index += 1
+        for index, offset in enumerate(range(0, size, PART_BYTES)):
+            remaining = min(PART_BYTES, size - offset)
+            part = payload.with_name(f"{payload.name}.part{index:02d}")
+            with part.open("wb") as output:
+                while remaining:
+                    block = stream.read(min(COPY_BYTES, remaining))
+                    if not block:
+                        raise OSError("payload ended before the expected size")
+                    output.write(block)
+                    digest.update(block)
+                    remaining -= len(block)
+        if stream.read(1):
+            raise OSError("payload grew during the split")
     payload.unlink()
     return size, digest.hexdigest()
 

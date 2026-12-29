@@ -10,6 +10,7 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from unittest.mock import patch
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
@@ -57,6 +58,19 @@ def fake_aurora(directory: Path) -> tuple[Path, Path, dict]:
 
 
 class PayloadTest(unittest.TestCase):
+    def test_split_keeps_exact_parts_and_the_final_partial_part(self):
+        for size in (8, 9, 16, 19):
+            with self.subTest(size=size), tempfile.TemporaryDirectory() as temporary:
+                payload = Path(temporary) / "fixture.zip"
+                data = bytes(range(size))
+                payload.write_bytes(data)
+                with patch.object(repack, "PART_BYTES", 8), patch.object(repack, "COPY_BYTES", 3):
+                    self.assertEqual(repack.split(payload), (size, hashlib.sha256(data).hexdigest()))
+                self.assertFalse(payload.exists())
+                parts = sorted(payload.parent.glob("fixture.zip.part*"))
+                self.assertEqual([part.read_bytes() for part in parts],
+                                 [data[offset:offset + 8] for offset in range(0, size, 8)])
+
     def test_repack_and_sign(self):
         with tempfile.TemporaryDirectory() as temporary:
             directory = Path(temporary)
