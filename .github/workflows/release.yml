@@ -99,11 +99,8 @@ jobs:
           (cd out && sha256sum -- * >"$RUNNER_TEMP/SHA256SUMS" && mv "$RUNNER_TEMP/SHA256SUMS" .)
 
       - name: Upload the draft release
-        run: |
-          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --latest=false \
-            --title "CrownOS $CROWNOS_RELEASE_VERSION for Apple silicon Macs" \
-            --notes "Install it with the CrownOS Installer app. config/release-lock.json names the Aurora image, the packages and the Macs of this release." \
-            out/*
+        id: draft
+        run: python3 scripts/release_draft.py upload
 
       - name: Publish the signed update repository
         env:
@@ -112,7 +109,9 @@ jobs:
         run: scripts/sign-repository aurora-root "$RUNNER_TEMP/packages" "$RUNNER_TEMP/repo/crownos.list" "v$CROWNOS_RELEASE_VERSION" stable
 
       - name: Publish the release
-        run: gh release edit "$GITHUB_REF_NAME" --draft=false --latest=false
+        env:
+          RELEASE_ID: ${{ steps.draft.outputs.release_id }}
+        run: python3 scripts/release_draft.py publish
 
       # For the workflow that assembles the distribution catalog. The payload
       # files stay in the release, because the image catalog names them there.

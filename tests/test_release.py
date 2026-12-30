@@ -13,7 +13,9 @@ import subprocess
 import tempfile
 import tomllib
 import unittest
+from contextlib import chdir
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS = ROOT / "scripts"
@@ -28,6 +30,7 @@ def load(name):
 
 
 release_lock = load("release_lock")
+release_draft = load("release_draft")
 repository_manifest = load("make-repository-manifest")
 catalog = load("make-catalog")
 
@@ -37,6 +40,50 @@ class TemporaryDirectoryTest(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.directory = Path(temporary.name)
+
+
+class ReleaseDraftTest(TemporaryDirectoryTest):
+    def setUp(self):
+        super().setUp()
+        self.enterContext(chdir(self.directory))
+        self.enterContext(patch.dict(os.environ, GITHUB_REF_NAME="v1.2.3", GITHUB_SHA=COMMIT,
+                                     CROWNOS_RELEASE_VERSION="1.2.3", GITHUB_RUN_ID="9",
+                                     GITHUB_RUN_ATTEMPT="2", GITHUB_OUTPUT="outputs", RELEASE_ID="42"))
+        Path("out").mkdir()
+        Path("out/catalog.json").write_bytes(b"catalog")
+        self.draft = {"id": 42, "tag_name": "draft-9-2", "target_commitish": COMMIT, "draft": True}
+        self.asset = {"name": "catalog.json", "state": "uploaded",
+                      "digest": "sha256:" + hashlib.sha256(b"catalog").hexdigest()}
+        self.releases = [{"tag_name": "draft-9-1"}]
+        self.published = []
+        self.enterContext(patch.object(release_draft, "api", side_effect=self.api))
+
+    def api(self, path, *args):
+        if "PATCH" in args:
+            self.published.append((path, args))
+        return {"commits/v1.2.3": {"sha": COMMIT}, "releases?per_page=100": [self.releases],
+                "releases": self.draft, "releases/42": self.draft,
+                "releases/42/assets?per_page=100": [[self.asset]]}[path]
+
+    def test_retries_publish_only_the_new_draft_by_id(self):
+        with patch.object(subprocess, "run") as upload:
+            release_draft.run("upload")
+            self.assertEqual(upload.call_args.args[0][3], "draft-9-2")
+        self.assertEqual(Path("outputs").read_text(), "release_id=42\n")
+        release_draft.run("publish")
+        self.assertEqual(len(self.published), 1)
+        self.assertEqual(self.published[0][0], "releases/42")
+        self.assertIn("tag_name=v1.2.3", self.published[0][1])
+
+    def test_wrong_attempt_changed_upload_or_existing_tag_stops_publication(self):
+        for item, change in [(self.draft, {"tag_name": "draft-9-1"}), (self.draft, {"draft": False}),
+                             (self.asset, {"digest": "changed"}), (self.asset, {"name": "other"})]:
+            with patch.dict(item, change), self.assertRaises(ValueError):
+                release_draft.run("publish")
+        self.releases.append({"tag_name": "v1.2.3"})
+        with self.assertRaises(ValueError):
+            release_draft.run("upload")
+        self.assertFalse(self.published)
 
 
 class ReleaseLockTest(TemporaryDirectoryTest):
@@ -55,9 +102,9 @@ class ReleaseLockTest(TemporaryDirectoryTest):
         self.write_build("payload-arch-minimal-7")
         self.lock = self.directory / "lock.json"
 
-    def write_build(self, aurora_tag):
+    def write_build(self, aurora_tag, version="1.2.3"):
         (self.packages / "build.json").write_text(json.dumps(
-            {"aurora_tag": aurora_tag, "workspace_commit": COMMIT, "iso_commit": "b" * 40}))
+            {"aurora_tag": aurora_tag, "version": version, "workspace_commit": COMMIT, "iso_commit": "b" * 40}))
         self.write_sums()
 
     def write_sums(self):
@@ -91,6 +138,11 @@ class ReleaseLockTest(TemporaryDirectoryTest):
 
     def test_refuses_packages_built_against_another_image(self):
         self.write_build("payload-arch-minimal-6")
+        self.assertEqual(self.pin("Mac14,2=apple,j413"), 1)
+        self.assertFalse(self.lock.exists())
+
+    def test_refuses_packages_from_another_crownos_version(self):
+        self.write_build("payload-arch-minimal-7", "1.2.4")
         self.assertEqual(self.pin("Mac14,2=apple,j413"), 1)
         self.assertFalse(self.lock.exists())
 
@@ -220,6 +272,15 @@ class PublishRepositoryTest(TemporaryDirectoryTest):
         self.assertNotEqual(self.publish("v1.2.3", build="c" * 40), 0)
         self.package.write_text("rebuilt")
         self.assertNotEqual(self.publish("v1.2.3"), 0)
+        self.assertNotEqual(self.publish("stable"), 0)
+
+    def test_refuses_another_first_boot_list(self):
+        self.assertEqual(self.publish("v1.2.3"), 0)
+        stored = self.published("v1.2.3")
+        stored["packages"].append("other")
+        (self.directory / "state/repo-apple-silicon-v1.2.3").write_text(json.dumps(stored))
+        self.assertNotEqual(self.publish("v1.2.3"), 0)
+        self.assertNotEqual(self.publish("stable"), 0)
 
     def test_stable_records_its_history_and_does_not_go_back(self):
         for version in ("1.2.3", "1.3.0"):

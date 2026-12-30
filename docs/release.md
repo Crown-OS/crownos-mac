@@ -45,6 +45,11 @@ repository `apple-silicon/stable`, and the release.
 A published `v<version>` repository never changes. The workflow refuses another build for the same
 version, and `stable` never goes back to an older version.
 
+Each run uses a separate draft named `draft-<run ID>-<attempt>`. If an upload stops,
+rerun the workflow. It leaves the old draft unpublished. Before it publishes, the
+workflow checks the release ID, commit and SHA-256 digest of each uploaded file.
+If the final version tag already has a release or draft, inspect that release first.
+
 ## Files
 
 The GitHub release `v<version>` holds the payload parts, the installer data, `catalog.signed.json`,

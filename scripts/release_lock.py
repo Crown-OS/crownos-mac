@@ -82,7 +82,7 @@ def aurora_pins(directory: Path) -> dict:
     }
 
 
-def package_pins(directory: Path, tag: str, aurora_tag: str) -> dict:
+def package_pins(directory: Path, tag: str, aurora_tag: str, version: str) -> dict:
     """Checks that SHA256SUMS covers exactly the files, then that the packages
     were compiled against the pinned Aurora root."""
     sums = directory / "SHA256SUMS"
@@ -101,6 +101,7 @@ def package_pins(directory: Path, tag: str, aurora_tag: str) -> dict:
     require(any(re.search(r"\.pkg\.tar\.\w+$", name) for name in listed), "the build holds no packages")
     require("failed-components.txt" not in listed, "a component failed in this package build")
     build = json.loads((directory / "build.json").read_text())
+    require(build.get("version") == version, f"package build must be for CrownOS {version}")
     require(build["aurora_tag"] == aurora_tag,
             f"the packages were built against {build['aurora_tag']}, not {aurora_tag}")
     return {"tag": tag, "sha256sums_sha256": sha256_file(sums),
@@ -112,7 +113,7 @@ def verify(lock: dict, version: str, aurora: Path | None, packages: Path | None)
     if aurora:
         require(aurora_pins(aurora) == lock["aurora"], "the Aurora image differs from the lock")
     if packages:
-        found = package_pins(packages, lock["packages"]["tag"], lock["aurora"]["tag"])
+        found = package_pins(packages, lock["packages"]["tag"], lock["aurora"]["tag"], version)
         require(found == lock["packages"], "the packages differ from the lock")
 
 
@@ -152,7 +153,7 @@ def main(argv: list[str]) -> int:
                 "version": arguments.version,
                 "minimum_installer": arguments.minimum_installer,
                 "aurora": aurora,
-                "packages": package_pins(arguments.packages, arguments.packages_tag, aurora["tag"]),
+                "packages": package_pins(arguments.packages, arguments.packages_tag, aurora["tag"], arguments.version),
                 "models": dict(item.split("=", 1) for item in arguments.model if "=" in item),
             })
             arguments.output.write_text(json.dumps(lock, indent=2) + "\n")

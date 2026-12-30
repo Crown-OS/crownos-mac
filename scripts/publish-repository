@@ -38,23 +38,29 @@ case $channel in
 esac
 tag=$(release_tag "$channel")
 archive=$(release_tag "v$CROWNOS_RELEASE_VERSION")
-published_build() { verified_manifest_field "$archive" build_id; }
+check_archive() {
+    local published selected index package
+    [[ $(verified_manifest_field "$archive" build_id) == "$CROWNOS_BUILD_ID" ]] || die "$archive holds another build"
+    published=$(verified_manifest_field "$archive" packages | jq -ec 'sort')
+    selected=$(jq -Rsc 'split("\n") | map(select(length > 0)) | unique' "$installable")
+    [[ $published == "$selected" ]] || die "$archive has a different installable package list"
+    index=$(asset_index "$archive")
+    for package in "$repo_dir"/*.pkg.tar.zst; do
+        [[ $(asset_field "$index" "${package##*/}" 3) == "sha256:$(sha256sum -- "$package" | cut -d' ' -f1)" ]] ||
+            die "$archive holds other bytes for ${package##*/}"
+    done
+}
 case $channel in
     v*)
         if manifest_published "$archive"; then
-            [[ $(published_build) == "$CROWNOS_BUILD_ID" ]] || die "$archive already holds another build"
-            index=$(asset_index "$archive")
-            for package in "$repo_dir"/*.pkg.tar.zst; do
-                [[ $(asset_field "$index" "${package##*/}" 3) == "sha256:$(sha256sum -- "$package" | cut -d' ' -f1)" ]] ||
-                    die "$archive holds other bytes for ${package##*/}"
-            done
+            check_archive
             echo "$archive is already published"
             exit 0
         fi
         ;;
     stable)
         manifest_published "$archive" || die "publish $archive before stable"
-        [[ $(published_build) == "$CROWNOS_BUILD_ID" ]] || die "$archive holds another build"
+        check_archive
         ;;
 esac
 
