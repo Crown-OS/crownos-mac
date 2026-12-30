@@ -45,6 +45,11 @@ image in place.
    catalog is Aurora's model list with the payload replaced, signed with the CrownOS catalog key,
    and published as the release `image-<run id>`, marked latest.
 
+3. **CrownOS release** (`.github/workflows/release.yml`, from a tag `v<version>`). Makes the stable
+   image from the exact pair in `config/release-lock.json`. See [Stable releases](docs/release.md).
+
+The first two workflows make testing builds.
+
 ## What the person sees
 
 1. CrownOS Installer on macOS: choose CrownOS, the disk space, and install (Aurora's engine).

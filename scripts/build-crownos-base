@@ -1,11 +1,16 @@
 #!/usr/bin/env bash
-# Builds crownos-base for a Mac from the workspace's crownos-iso: the CrownOS
-# settings defaults, dotfiles, themes, session and services. Run as root inside
-# the Aurora build root, after scripts/prepare-build-root.
+# Builds the packages of the workspace's crownos-iso for a Mac: crownos-base
+# (the CrownOS settings defaults, dotfiles, themes, session and services),
+# crownos-platform-apple-silicon (the platform ID and unit presets),
+# crownos-keyring and crownos-release. Run as root inside the Aurora build root,
+# after scripts/prepare-build-root.
 #
 #   build-crownos-base WORKSPACE OUT_DIR
 #
-# Differences from the x86 package: desktop.list loses the packages in
+# CROWNOS_RELEASE_VERSION and CROWNOS_BUILD_ID are the crownos-iso version and
+# commit, which crownos-release records.
+#
+# Differences from the x86 package: the package lists lose the packages in
 # config/exclude-packages.list and the packages the Aurora repositories do not
 # have, and the boot recovery files (rEFInd, snapper) stay out, because Aurora
 # owns the boot chain.
@@ -19,6 +24,7 @@ out_dir=${2:?}
 mkdir -p -- "$out_dir"
 out_dir=$(realpath -- "$out_dir")
 [[ $(id -u) == 0 ]] || die "run as root"
+: "${CROWNOS_RELEASE_VERSION:?}" "${CROWNOS_BUILD_ID:?}"
 
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
@@ -26,23 +32,36 @@ cp -R -- "$workspace/crownos-iso" "$work/crownos-iso"
 iso=$work/crownos-iso
 
 mapfile -t excluded < <(read_list "$root_dir/config/exclude-packages.list")
-kept=()
-while read -r package; do
-    if grep -qxF -- "$package" <<<"$(printf '%s\n' "${excluded[@]}")"; then
-        log "crownos-base: leaving out $package (config/exclude-packages.list)"
-    elif ! pacman -Sp --print-format %n -- "$package" >/dev/null 2>&1; then
-        echo "::warning::crownos-base: $package is not in the Aurora repositories, left out"
-    else
-        kept+=("$package")
-    fi
-done < <(read_list "$iso/packages/desktop.list")
-printf '%s\n' "${kept[@]}" >"$iso/packages/desktop.list"
+drop_unavailable_packages() {
+    local list=$1 package kept=()
+    while read -r package; do
+        if grep -qxF -- "$package" <<<"$(printf '%s\n' "${excluded[@]}")"; then
+            log "${list##*/}: leaving out $package (config/exclude-packages.list)"
+        elif ! pacman -Sp --print-format %n -- "$package" >/dev/null 2>&1; then
+            echo "::warning::${list##*/}: $package is not in the Aurora repositories, left out"
+        else
+            kept+=("$package")
+        fi
+    done < <(read_list "$list")
+    printf '%s\n' "${kept[@]}" >"$list"
+}
+drop_unavailable_packages "$iso/packages/desktop.list"
+drop_unavailable_packages "$iso/packages/platforms/$CROWNOS_PLATFORM/platform.list"
 
 find "$iso/packaging/boot" -mindepth 1 -delete
 
 id builder >/dev/null 2>&1 || useradd --create-home builder
 chown -R builder: "$work" "$out_dir"
-cd "$iso/packaging/crownos-base"
-runuser -u builder -- env CROWNOS_VERSION="0.$(date -u +%Y%m%d).${GITHUB_RUN_NUMBER:-0}" \
-    CROWNOS_ICON_THEME="$workspace/crownos-icon-theme" PKGDEST="$out_dir" \
-    makepkg --nodeps --noconfirm --force
+build_package() {
+    local name=$1 version=$2
+    (cd "$iso/packaging/$name" &&
+        runuser -u builder -- env CROWNOS_VERSION="$version" CROWNOS_BUILD_ID="$CROWNOS_BUILD_ID" \
+            CROWNOS_PLATFORM="$CROWNOS_PLATFORM" CROWNOS_ICON_THEME="$workspace/crownos-icon-theme" \
+            PKGDEST="$out_dir" PKGEXT=.pkg.tar.zst makepkg --nodeps --noconfirm --force)
+}
+# Installed Macs already have date versions, which sort above release versions.
+layer_version="0.$(date -u +%Y%m%d).${GITHUB_RUN_NUMBER:-0}"
+build_package crownos-base "$layer_version"
+build_package crownos-platform "$layer_version"
+build_package crownos-keyring "$layer_version"
+build_package crownos-release "$CROWNOS_RELEASE_VERSION"

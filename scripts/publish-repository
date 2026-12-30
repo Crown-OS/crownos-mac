@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+# Signs the manifest of an indexed repository and publishes both, with the
+# publishing code of crownos-iso.
+#
+#   publish-repository CROWNOS_ISO REPO_DIR INSTALLABLE CHANNEL
+#
+# CHANNEL is testing, v<version> or stable. A v<version> repository never
+# changes: a second build for a published version is refused. stable is only a
+# copy of a published v<version>, so publish that first.
+#
+# REPO_DIR comes from index-repository and INSTALLABLE is crownos.list of
+# collect-runtime. CROWNOS_RELEASE_VERSION and CROWNOS_BUILD_ID describe the
+# build, GPGKEY names the signing key, and GH_TOKEN can write releases on
+# REPOSITORY_RELEASES.
+
+set -euo pipefail
+shopt -s nullglob
+usage='usage: publish-repository CROWNOS_ISO REPO_DIR INSTALLABLE CHANNEL'
+root=$(realpath -- "${1:?$usage}")
+repo_dir=$(realpath -- "${2:?$usage}")
+installable=$(realpath -- "${3:?$usage}")
+channel=${4:?$usage}
+scripts=$(dirname -- "$(realpath -- "${BASH_SOURCE[0]}")")
+# shellcheck source=../config/crownos-mac.env
+source "$scripts/../config/crownos-mac.env"
+export CROWNOS_PLATFORM RELEASE_REPO=$REPOSITORY_RELEASES
+# shellcheck source=/dev/null
+source "$root/scripts/lib.sh"
+# shellcheck source=/dev/null
+source "$root/scripts/repo.sh"
+require_tools gpg gh jq python3 sha256sum
+: "${GPGKEY:?}" "${CROWNOS_RELEASE_VERSION:?}" "${CROWNOS_BUILD_ID:?}"
+
+case $channel in
+    testing) manifest_channel=testing ;;
+    stable | "v$CROWNOS_RELEASE_VERSION") manifest_channel=stable ;;
+    *) die "$channel is not testing, stable or v$CROWNOS_RELEASE_VERSION" ;;
+esac
+tag=$(release_tag "$channel")
+archive=$(release_tag "v$CROWNOS_RELEASE_VERSION")
+published_build() { verified_manifest_field "$archive" build_id; }
+case $channel in
+    v*)
+        if manifest_published "$archive"; then
+            [[ $(published_build) == "$CROWNOS_BUILD_ID" ]] || die "$archive already holds another build"
+            index=$(asset_index "$archive")
+            for package in "$repo_dir"/*.pkg.tar.zst; do
+                [[ $(asset_field "$index" "${package##*/}" 3) == "sha256:$(sha256sum -- "$package" | cut -d' ' -f1)" ]] ||
+                    die "$archive holds other bytes for ${package##*/}"
+            done
+            echo "$archive is already published"
+            exit 0
+        fi
+        ;;
+    stable)
+        manifest_published "$archive" || die "publish $archive before stable"
+        [[ $(published_build) == "$CROWNOS_BUILD_ID" ]] || die "$archive holds another build"
+        ;;
+esac
+
+staged=$(mktemp -d)
+trap 'rm -rf -- "$staged"' EXIT
+previous='[]'
+if manifest_published "$(release_tag stable)"; then
+    previous=$(verified_manifest_field "$(release_tag stable)" releases)
+    newest=$(jq -r 'last' <<<"$previous")
+    [[ $channel == testing || $(printf '%s\n' "$newest" "$CROWNOS_RELEASE_VERSION" | sort -V | tail -n1) == "$CROWNOS_RELEASE_VERSION" ]] ||
+        die "stable already holds the newer $newest"
+fi
+"$scripts/make-repository-manifest.py" --packages "$repo_dir/packages.tsv" --installable "$installable" \
+    --version "$CROWNOS_RELEASE_VERSION" --build-id "$CROWNOS_BUILD_ID" --channel "$manifest_channel" \
+    --previous-releases "$previous" --output "$staged/manifest.toml"
+check_repository_manifest "$staged/manifest.toml"
+printf '# CrownOS %s for Apple silicon Macs\n' "$CROWNOS_RELEASE_VERSION" >"$staged/notes.md"
+sign_file "$staged/manifest.toml"
+sign_file "$staged/notes.md"
+publish_repository "$tag" "$repo_dir" "$staged"
+echo "published $tag"

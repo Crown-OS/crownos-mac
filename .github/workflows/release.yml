@@ -1,0 +1,137 @@
+# The stable CrownOS image for Apple silicon Macs, from a tag v<version>.
+#
+# It builds only from config/release-lock.json: one Aurora payload, one package
+# build made against that payload, and the Macs qualified with the pair
+# (scripts/release_lock.py). Nothing here takes the newest of anything. The
+# updates of an installed release come from the signed repository
+# apple-silicon/v<version>, so this workflow stops without the signing key.
+#
+# The release is a draft until every file is uploaded, and it never becomes
+# "latest": testing builds of the installer read that address. The file
+# crownos-apple-silicon-<version>.json is the image of the CrownOS distribution
+# catalog; the CrownOS Installer app opens it.
+#
+# Environment "release" needs reviewers and these secrets:
+#   CROWNOS_CATALOG_KEY, CROWNOS_SIGNING_KEY, CROWNOS_REPOSITORY_TOKEN (image.yml)
+name: CrownOS release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 180
+    environment: release
+    env:
+      GH_TOKEN: ${{ github.token }}
+      LOCK: config/release-lock.json
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+
+      - name: Check the release inputs
+        env:
+          CROWNOS_CATALOG_KEY: ${{ secrets.CROWNOS_CATALOG_KEY }}
+          SIGNING_KEY: ${{ secrets.CROWNOS_SIGNING_KEY }}
+          REPOSITORY_TOKEN: ${{ secrets.CROWNOS_REPOSITORY_TOKEN }}
+        run: |
+          for name in CROWNOS_CATALOG_KEY SIGNING_KEY REPOSITORY_TOKEN; do
+            [ -n "${!name}" ] || { echo "::error::a release needs the secret for $name"; exit 1; }
+          done
+          version=${GITHUB_REF_NAME#v}
+          python3 scripts/release_lock.py verify "$LOCK" --version "$version"
+          {
+            echo "CROWNOS_RELEASE_VERSION=$version"
+            echo "CROWNOS_BUILD_ID=$(python3 scripts/release_lock.py show "$LOCK" packages.iso_commit)"
+          } >>"$GITHUB_ENV"
+
+      - name: Host tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y btrfs-progs jq unzip python3-cryptography
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache
+
+      - name: Download exactly the pinned image and packages
+        run: |
+          scripts/fetch-aurora "$RUNNER_TEMP/aurora" "$(python3 scripts/release_lock.py show "$LOCK" aurora.tag)"
+          gh release download "$(python3 scripts/release_lock.py show "$LOCK" packages.tag)" --dir "$RUNNER_TEMP/packages"
+          python3 scripts/release_lock.py verify "$LOCK" --version "$CROWNOS_RELEASE_VERSION" \
+            --aurora "$RUNNER_TEMP/aurora" --packages "$RUNNER_TEMP/packages"
+
+      - name: Collect the first-boot repository
+        run: |
+          sudo scripts/export-root "$RUNNER_TEMP/aurora/aurora.env" aurora-root
+          mkdir -p "$RUNNER_TEMP/repo"
+          docker run --rm --privileged -e REPOSITORY_CHANNEL="v$CROWNOS_RELEASE_VERSION" \
+            -v "$PWD:/src:ro" -v "$RUNNER_TEMP/packages:/packages:ro" -v "$RUNNER_TEMP/repo:/repo" \
+            aurora-root /src/scripts/collect-runtime /packages /repo
+
+      - name: Layer the image
+        run: sudo -E scripts/layer-image "$RUNNER_TEMP/aurora/aurora.env" "$RUNNER_TEMP/repo" out
+
+      - name: Sign the catalog
+        env:
+          CROWNOS_CATALOG_KEY: ${{ secrets.CROWNOS_CATALOG_KEY }}
+        run: |
+          source config/crownos-mac.env
+          source "$RUNNER_TEMP/aurora/aurora.env"
+          sudo chown -R "$(id -u):$(id -g)" out
+          python3 scripts/make-catalog.py --aurora-catalog "$AURORA_CATALOG" --payload-dir out \
+            --base-url "https://github.com/$PUBLISH_REPO/releases/download/$GITHUB_REF_NAME" \
+            --profile "$CROWNOS_PROFILE" --channel stable --release-lock "$LOCK" \
+            --minimum-installer "$(python3 scripts/release_lock.py show "$LOCK" minimum_installer)" --key - --output out
+          cmp out/trust-root.ed25519.pub keys/crownos-catalog.ed25519.pub ||
+            { echo "::error::CROWNOS_CATALOG_KEY does not match keys/crownos-catalog.ed25519.pub"; exit 1; }
+          cp out/catalog.signed.json "out/crownos-apple-silicon-$CROWNOS_RELEASE_VERSION.json"
+          cp "$LOCK" out/
+          # The Arch Linux ARM packages have no archive to pin, so record them.
+          (cd "$RUNNER_TEMP/repo" && xargs -d '\n' sha256sum -- <closure.list) >out/first-boot-packages.sha256
+          (cd out && sha256sum -- * >"$RUNNER_TEMP/SHA256SUMS" && mv "$RUNNER_TEMP/SHA256SUMS" .)
+
+      - name: Upload the draft release
+        run: |
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --latest=false \
+            --title "CrownOS $CROWNOS_RELEASE_VERSION for Apple silicon Macs" \
+            --notes "Install it with the CrownOS Installer app. config/release-lock.json names the Aurora image, the packages and the Macs of this release." \
+            out/*
+
+      - name: Publish the signed update repository
+        env:
+          SIGNING_KEY: ${{ secrets.CROWNOS_SIGNING_KEY }}
+          GH_TOKEN: ${{ secrets.CROWNOS_REPOSITORY_TOKEN }}
+        run: scripts/sign-repository aurora-root "$RUNNER_TEMP/packages" "$RUNNER_TEMP/repo/crownos.list" "v$CROWNOS_RELEASE_VERSION" stable
+
+      - name: Publish the release
+        run: gh release edit "$GITHUB_REF_NAME" --draft=false --latest=false
+
+      # For the workflow that assembles the distribution catalog. The payload
+      # files stay in the release, because the image catalog names them there.
+      - name: Collect the distribution image
+        run: |
+          mkdir distribution-image
+          cd distribution-image
+          cp "../out/crownos-apple-silicon-$CROWNOS_RELEASE_VERSION.json" ../out/release-lock.json ../out/first-boot-packages.sha256 .
+          sha256sum -- * >"$RUNNER_TEMP/SHA256SUMS"
+          mv "$RUNNER_TEMP/SHA256SUMS" .
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        id: image
+        with:
+          name: crownos-apple-silicon-image
+          path: distribution-image/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Show the artifact ID
+        env:
+          ARTIFACT_ID: ${{ steps.image.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.image.outputs.artifact-digest }}
+        run: printf 'Run %s, artifact crownos-apple-silicon-image, ID %s, SHA-256 %s\n' "$GITHUB_RUN_ID" "$ARTIFACT_ID" "$ARTIFACT_DIGEST" >>"$GITHUB_STEP_SUMMARY"

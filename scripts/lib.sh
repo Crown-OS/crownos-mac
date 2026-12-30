@@ -30,6 +30,21 @@ read_list() {
     grep -Ev '^[[:space:]]*(#|$)' "$1"
 }
 
+# Prints the [crownos] section for the update repository CHANNEL of installed
+# Macs. An empty CHANNEL selects the unsigned rolling release of testing images.
+update_repository_conf() {
+    local channel=$1
+    if [[ -z $channel ]]; then
+        printf '%s\n' "# CrownOS testing updates for Macs, from github.com/$PUBLISH_REPO." '[crownos]' \
+            'SigLevel = Optional TrustAll' "Server = https://github.com/$PUBLISH_REPO/releases/download/packages"
+        return
+    fi
+    [[ $channel =~ ^(testing|v[0-9]+\.[0-9]+\.[0-9]+)$ ]] || die "invalid repository channel: $channel"
+    # shellcheck disable=SC2016 # pacman expands $arch
+    printf '%s\n' '# Signed CrownOS updates for Macs.' '[crownos]' 'SigLevel = Required DatabaseOptional' \
+        "Server = $REPOSITORY_URL/$CROWNOS_PLATFORM/$channel/\$arch"
+}
+
 # A mirror can serve a database and its detached signature from different
 # updates. Force a fresh download on retries and require normal verification.
 sync_databases() {

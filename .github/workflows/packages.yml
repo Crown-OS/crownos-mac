@@ -8,6 +8,10 @@ name: CrownOS packages
 
 on:
   workflow_dispatch:
+    inputs:
+      workspace-ref:
+        description: Workspace branch or tag to build (default CROWNOS_WORKSPACE_REF)
+        required: false
   schedule:
     - cron: '17 3 * * *'
   repository_dispatch:
@@ -70,8 +74,12 @@ jobs:
           docker tag "aurora-root:$tag" aurora-root
 
       - name: Check out the CrownOS workspace
+        env:
+          WORKSPACE_REF: ${{ inputs.workspace-ref }}
         run: |
           source config/crownos-mac.env
+          CROWNOS_WORKSPACE_REF=${WORKSPACE_REF:-$CROWNOS_WORKSPACE_REF}
+          echo "CROWNOS_WORKSPACE_REF=$CROWNOS_WORKSPACE_REF" >>"$GITHUB_ENV"
           git clone --branch "$CROWNOS_WORKSPACE_REF" --depth 1 --recurse-submodules --shallow-submodules \
             "$CROWNOS_WORKSPACE" "$RUNNER_TEMP/crownos"
           git clone --depth 1 "https://github.com/$CROWNOS_MAC_PATCHES_REPO.git" \
@@ -91,6 +99,15 @@ jobs:
               echo "override $(git -C "$RUNNER_TEMP/crownos/$name" rev-parse HEAD) $name ($url $branch)"
             done
           } | tee "$RUNNER_TEMP/crownos-submodules.txt"
+          # crownos-release records the crownos-iso version, which comes from its tags.
+          root=$RUNNER_TEMP/crownos/crownos-iso
+          [ "$(git -C "$root" rev-parse --is-shallow-repository)" = false ] || git -C "$root" fetch --quiet --unshallow
+          git -C "$root" fetch --quiet --tags
+          version=$(source "$root/scripts/lib.sh"; iso_version)
+          {
+            echo "CROWNOS_RELEASE_VERSION=$version"
+            echo "CROWNOS_BUILD_ID=$(git -C "$root" rev-parse HEAD)"
+          } >>"$GITHUB_ENV"
 
       # A self-hosted runner keeps its cargo cache on disk between jobs instead,
       # so it never uploads gigabytes over a home connection.
@@ -108,7 +125,7 @@ jobs:
           [ "$RUNNER_ENVIRONMENT" = self-hosted ] && cache=$RUNNER_WORKSPACE/cargo-cache
           mkdir -p out/packages "$cache/pacman-pkg"
           docker run --rm --privileged \
-            -e GITHUB_RUN_NUMBER -e GITHUB_ACTIONS -e CARGO_BUILD_JOBS=8 \
+            -e GITHUB_RUN_NUMBER -e GITHUB_ACTIONS -e CROWNOS_RELEASE_VERSION -e CROWNOS_BUILD_ID -e CARGO_BUILD_JOBS=8 \
             -e CARGO_TARGET_DIR=/cache/target -e CARGO_HOME=/cache/cargo-home -e RUSTUP_HOME=/cache/rustup \
             -v "$PWD:/src" -v "$RUNNER_TEMP/crownos:/crownos" -v "$cache:/cache" -v "$cache/pacman-pkg:/var/cache/pacman/pkg" \
             aurora-root /bin/bash -euo pipefail -c '
@@ -119,7 +136,9 @@ jobs:
 
       - name: Publish
         run: |
+          workspace_ref=$CROWNOS_WORKSPACE_REF
           source config/crownos-mac.env
+          CROWNOS_WORKSPACE_REF=$workspace_ref
           cp "$RUNNER_TEMP/crownos-submodules.txt" out/packages/
           source "$RUNNER_TEMP/aurora/aurora.env"
           notes="CrownOS for Macs, aarch64 packages from $CROWNOS_WORKSPACE@$CROWNOS_WORKSPACE_REF, built against Aurora $AURORA_TAG."
@@ -127,6 +146,12 @@ jobs:
           [ -n "$overrides" ] && notes+=$'\n\nBuilt from our branches: '"$overrides"
           [ -f out/packages/failed-components.txt ] &&
             notes+=$'\n\nNot built: '"$(paste -sd' ' out/packages/failed-components.txt)"
+          # scripts/release_lock.py pins a release to these two files.
+          jq -n --arg aurora_tag "$AURORA_TAG" --arg version "$CROWNOS_RELEASE_VERSION" --arg iso_commit "$CROWNOS_BUILD_ID" \
+            --arg workspace_commit "$(git -C "$RUNNER_TEMP/crownos" rev-parse HEAD)" \
+            --arg patches_commit "$(git -C "$RUNNER_TEMP/crownos-mac-patches" rev-parse HEAD)" \
+            '$ARGS.named' >out/packages/build.json
+          (cd out/packages && sha256sum -- * >"$RUNNER_TEMP/SHA256SUMS" && mv "$RUNNER_TEMP/SHA256SUMS" .)
           tag="packages-$GITHUB_RUN_ID"
           gh release create "$tag" --prerelease --title "CrownOS packages $GITHUB_RUN_ID" --notes "$notes" \
             out/packages/*
