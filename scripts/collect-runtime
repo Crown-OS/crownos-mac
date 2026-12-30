@@ -38,7 +38,10 @@ crownos_files=("${crownos_files[@]%.sig}")
 mapfile -t crownos_files < <(printf '%s\n' "${crownos_files[@]}" | sort -u)
 ((${#crownos_files[@]})) || die "no CrownOS packages in $packages_dir"
 
-package_relations() { pacman -Qip -- "$1" | sed -nE "s/^$2 *: *//p" | tr -s ' ' '\n' | sed -E 's/[<>=].*//' | grep -vxF None | awk NF; }
+package_relations() {
+    pacman -Qip -- "$1" | sed -nE "s/^$2 *: *//p" | tr -s ' ' '\n' |
+        awk '{sub(/[<>=].*/, "")} NF && $0 != "None"'
+}
 
 # Leave out a CrownOS package that needs something neither the other CrownOS
 # packages nor the Aurora and Arch Linux ARM repositories have (for example

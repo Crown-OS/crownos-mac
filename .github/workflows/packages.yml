@@ -103,7 +103,7 @@ jobs:
           root=$RUNNER_TEMP/crownos/crownos-iso
           [ "$(git -C "$root" rev-parse --is-shallow-repository)" = false ] || git -C "$root" fetch --quiet --unshallow
           git -C "$root" fetch --quiet --tags
-          version=$(source "$root/scripts/lib.sh"; iso_version)
+          version=$(unset GITHUB_REF_TYPE GITHUB_REF_NAME; source "$root/scripts/lib.sh"; iso_version)
           {
             echo "CROWNOS_RELEASE_VERSION=$version"
             echo "CROWNOS_BUILD_ID=$(git -C "$root" rev-parse HEAD)"
