@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Signs the packages of a build in the Aurora root and publishes them as the
+# update repository of installed Macs, for each CHANNEL in order.
+#
+#   sign-repository AURORA_IMAGE PACKAGES_DIR INSTALLABLE CHANNEL...
+#
+# SIGNING_KEY holds the armored private key. See publish-repository for the
+# other variables. The key exists only in directories that this script removes.
+
+set -euo pipefail
+# shellcheck source=lib.sh
+source "$(dirname -- "${BASH_SOURCE[0]}")/lib.sh"
+require_tools docker git gpg
+
+usage='usage: sign-repository AURORA_IMAGE PACKAGES_DIR INSTALLABLE CHANNEL...'
+aurora_image=${1:?$usage}
+packages_dir=$(realpath -- "${2:?$usage}")
+installable=${3:?$usage}
+shift 3
+(($#)) || die "$usage"
+: "${SIGNING_KEY:?}" "${CROWNOS_BUILD_ID:?}"
+export GPGKEY=${GPGKEY:-packages@crownos.org}
+
+work=$(mktemp -d)
+export GNUPGHOME=$work/gnupg
+trap 'gpgconf --kill gpg-agent; rm -rf -- "$work"' EXIT
+install -d -m700 "$GNUPGHOME"
+gpg --batch --quiet --import <<<"$SIGNING_KEY"
+git clone --quiet --filter=blob:none "https://github.com/$REPOSITORY_RELEASES.git" "$work/crownos-iso"
+git -C "$work/crownos-iso" checkout --quiet --detach "$CROWNOS_BUILD_ID"
+
+mkdir "$work/repository"
+cp -- "$packages_dir"/*.pkg.tar.zst "$work/repository/"
+docker run --rm -e SIGNING_KEY -e GPGKEY -e OWNER="$(id -u):$(id -g)" \
+    -v "$root_dir:/src:ro" -v "$work/repository:/repository" "$aurora_image" /bin/bash -euo pipefail -c '
+        export GNUPGHOME=$(mktemp -d)
+        gpg --batch --quiet --import <<<"$SIGNING_KEY"
+        /src/scripts/index-repository /repository
+        chown -R "$OWNER" /repository'
+
+for channel; do
+    "$root_dir/scripts/publish-repository" "$work/crownos-iso" "$work/repository" "$installable" "$channel"
+done

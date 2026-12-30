@@ -10,8 +10,13 @@
 # and boot chain, HOLD_PACKAGES), the repository database and:
 #   install.list         what the first boot asks pacman to install
 #   closure.list         every package file, for the progress bar
+#   crownos.list         the CrownOS packages that this image can install
 #   pacman-crownos.conf  the CrownOS update repository, added on first boot
 #   pacman-ignore.conf   IgnorePkg for the stock packages Aurora replaces
+#
+# REPOSITORY_CHANNEL selects the signed update repository: testing, or
+# v<version> for a release. Without it, a testing image keeps the unsigned
+# rolling "packages" release.
 
 set -euo pipefail
 shopt -s nullglob
@@ -33,7 +38,10 @@ crownos_files=("${crownos_files[@]%.sig}")
 mapfile -t crownos_files < <(printf '%s\n' "${crownos_files[@]}" | sort -u)
 ((${#crownos_files[@]})) || die "no CrownOS packages in $packages_dir"
 
-package_depends() { pacman -Qip -- "$1" | sed -nE 's/^Depends On *: *//p' | tr -s ' ' '\n' | sed -E 's/[<>=].*//' | grep -vxF None | awk NF; }
+package_relations() {
+    pacman -Qip -- "$1" | sed -nE "s/^$2 *: *//p" | tr -s ' ' '\n' |
+        awk '{sub(/[<>=].*/, "")} NF && $0 != "None"'
+}
 
 # Leave out a CrownOS package that needs something neither the other CrownOS
 # packages nor the Aurora and Arch Linux ARM repositories have (for example
@@ -41,13 +49,18 @@ package_depends() { pacman -Qip -- "$1" | sed -nE 's/^Depends On *: *//p' | tr -
 # whatever needed it, so one optional package cannot stop the image.
 while true; do
     mapfile -t crownos_names < <(for file in "${crownos_files[@]}"; do pacman -Qqp -- "$file"; done | sort -u)
+    # Including virtual packages, such as crownos-platform.
+    mapfile -t crownos_provided < <(
+        printf '%s\n' "${crownos_names[@]}"
+        for file in "${crownos_files[@]}"; do package_relations "$file" Provides; done
+    )
     kept=()
     for file in "${crownos_files[@]}"; do
         missing=
         while read -r dependency; do
-            grep -qxF -- "$dependency" <<<"$(printf '%s\n' "${crownos_names[@]}")" && continue
+            grep -qxF -- "$dependency" <<<"$(printf '%s\n' "${crownos_provided[@]}")" && continue
             pacman -Sp --print-format %n -- "$dependency" >/dev/null 2>&1 || { missing=$dependency; break; }
-        done < <(package_depends "$file")
+        done < <(package_relations "$file" "Depends On")
         if [[ -n $missing ]]; then
             echo "::warning::left out ${file##*/}: $missing is not available"
         else
@@ -59,12 +72,12 @@ while true; do
 done
 cp -- "${crownos_files[@]}" "$repo_dir/"
 
-is_crownos() { grep -qxF -- "$1" <<<"$(printf '%s\n' "${crownos_names[@]}")"; }
+is_crownos() { grep -qxF -- "$1" <<<"$(printf '%s\n' "${crownos_provided[@]}")"; }
 
 # Dependencies of the CrownOS packages that come from Aurora and Arch Linux ARM.
 mapfile -t dependencies < <(
     for file in "${crownos_files[@]}"; do
-        package_depends "$file"
+        package_relations "$file" "Depends On"
     done | sort -u |
         while read -r name; do
             # Already satisfied in the image, perhaps by a provider: mesa by
@@ -86,12 +99,11 @@ mapfile -t closure < <(sed "s|^|$repo_dir/|" "$repo_dir/closure.list")
 repo-add --quiet "$repo_dir/crownos-local.db.tar.gz" "${closure[@]}"
 
 printf '%s\n' "${crownos_names[@]}" "${upgrades[@]}" | awk NF | sort -u >"$repo_dir/install.list"
-cat >"$repo_dir/pacman-crownos.conf" <<EOF
-# CrownOS updates for Macs, from github.com/$PUBLISH_REPO (scripts/collect-runtime).
-[crownos]
-SigLevel = Optional TrustAll
-Server = https://github.com/$PUBLISH_REPO/releases/download/packages
-EOF
+printf '%s\n' "${crownos_names[@]}" >"$repo_dir/crownos.list"
+if [[ -n ${REPOSITORY_CHANNEL:-} ]]; then
+    is_crownos crownos-keyring || die "the signed repository needs the crownos-keyring package"
+fi
+update_repository_conf "${REPOSITORY_CHANNEL:-}" >"$repo_dir/pacman-crownos.conf"
 # The stock Arch Linux ARM and Asahi packages that an Aurora package replaces
 # under another name: mesa for mesa-aurora, linux-asahi for linux-aurora,
 # m1n1 for aura and so on. One of them installed by name, or pulled in, would

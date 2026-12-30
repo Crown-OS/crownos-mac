@@ -19,7 +19,10 @@ The private key is a raw 32-byte Ed25519 seed, read from the file named by
 Usage:
   make-catalog.py --aurora-catalog FILE --payload-dir DIR --base-url URL
                   --profile NAME --key FILE|- --output DIR [--channel NAME]
-                  [--installer-url URL] [--now ISO8601]
+                  [--installer-url URL] [--minimum-installer X.Y.Z]
+                  [--release-lock FILE] [--now ISO8601]
+
+--release-lock limits the catalog to the boards that the release qualified.
 """
 from __future__ import annotations
 
@@ -79,7 +82,8 @@ def payload_files(payload_dir: Path) -> tuple[Path, Path, list[Path], str]:
 
 
 def build_catalog(aurora: dict, payload_dir: Path, base_url: str, profile: str,
-                  channel: str, installer_url: str | None, now: datetime.datetime) -> dict:
+                  channel: str, installer_url: str | None, now: datetime.datetime,
+                  minimum_installer: str | None = None, boards: set[str] | None = None) -> dict:
     zip_path, metadata_path, parts, zip_digest = payload_files(payload_dir)
     zip_size = sum(part.stat().st_size for part in parts)
     payload = {
@@ -96,6 +100,8 @@ def build_catalog(aurora: dict, payload_dir: Path, base_url: str, profile: str,
     for model in aurora["models"]:
         if model.get("status") != "enabled":
             continue
+        if boards is not None and model["deviceIdentifier"] not in boards:
+            continue
         model = dict(model)
         model.update({
             "payloadArtifact": payload,
@@ -108,6 +114,10 @@ def build_catalog(aurora: dict, payload_dir: Path, base_url: str, profile: str,
         models.append(model)
     if not models:
         raise ValueError("the Aurora catalog has no enabled model")
+    if boards is not None:
+        missing = boards - {model["deviceIdentifier"] for model in models}
+        if missing:
+            raise ValueError(f"Aurora does not enable the qualified boards {sorted(missing)}")
 
     catalog = {
         "schemaVersion": aurora["schemaVersion"],
@@ -119,6 +129,9 @@ def build_catalog(aurora: dict, payload_dir: Path, base_url: str, profile: str,
     }
     if installer_url:
         catalog["installer"]["downloadURL"] = installer_url
+    if minimum_installer:
+        catalog["installer"]["minimumVersion"] = minimum_installer
+        catalog["installer"]["latestVersion"] = minimum_installer
     return catalog
 
 
@@ -149,14 +162,20 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--channel", default="testing")
     parser.add_argument("--installer-url")
+    parser.add_argument("--minimum-installer")
+    parser.add_argument("--release-lock", type=Path)
     parser.add_argument("--now")
     arguments = parser.parse_args(argv)
 
     now = (datetime.datetime.fromisoformat(arguments.now) if arguments.now
            else datetime.datetime.now(datetime.timezone.utc))
     aurora = json.loads(arguments.aurora_catalog.read_text())
+    boards = None
+    if arguments.release_lock:
+        boards = set(json.loads(arguments.release_lock.read_text())["models"].values())
     catalog = build_catalog(aurora, arguments.payload_dir, arguments.base_url.rstrip("/"),
-                            arguments.profile, arguments.channel, arguments.installer_url, now)
+                            arguments.profile, arguments.channel, arguments.installer_url, now,
+                            arguments.minimum_installer, boards)
     write_outputs(catalog, load_key(arguments.key), arguments.output)
     print(f"catalog: {len(catalog['models'])} models, sequence {catalog['sequence']}")
     return 0

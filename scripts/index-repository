@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Signs the CrownOS packages and makes the signed pacman database. Run in the
+# Aurora root, which has pacman and gpg.
+#
+#   index-repository REPO_DIR
+#
+# GPGKEY names the signing key in GNUPGHOME. Writes packages.tsv (name,
+# version, architecture) beside the packages for make-repository-manifest.py.
+
+set -euo pipefail
+shopt -s nullglob
+# shellcheck source=lib.sh
+source "$(dirname -- "${BASH_SOURCE[0]}")/lib.sh"
+require_tools gpg repo-add bsdtar
+
+repo_dir=$(realpath -- "${1:?usage: index-repository REPO_DIR}")
+: "${GPGKEY:?set GPGKEY to the signing key}"
+gpg --list-secret-keys -- "$GPGKEY" >/dev/null 2>&1 || die "no secret key for $GPGKEY"
+packages=("$repo_dir"/*.pkg.tar.zst)
+((${#packages[@]})) || die "no packages in $repo_dir"
+
+package_field() { bsdtar -xOf "$1" .PKGINFO | awk -v key="$2" '$1 == key && $2 == "=" { print $3; exit }'; }
+
+: >"$repo_dir/packages.tsv"
+for package in "${packages[@]}"; do
+    architecture=$(package_field "$package" arch)
+    [[ $architecture == any || $architecture == aarch64 ]] || die "${package##*/} is built for $architecture"
+    printf '%s\t%s\t%s\n' "$(package_field "$package" pkgname)" "$(package_field "$package" pkgver)" \
+        "$architecture" >>"$repo_dir/packages.tsv"
+    gpg --batch --yes --local-user "$GPGKEY" --detach-sign -- "$package"
+done
+
+rm -f -- "$repo_dir"/crownos.{db,files}*
+repo-add --quiet --sign --key "$GPGKEY" "$repo_dir/crownos.db.tar.zst" "${packages[@]}"
+# Release assets have no symlinks, so the names pacman asks for are real files.
+for link in "$repo_dir"/crownos.{db,files}{,.sig}; do
+    [[ -L $link ]] && cp --remove-destination -- "$(readlink -f -- "$link")" "$link"
+done
+log "signed ${#packages[@]} packages"

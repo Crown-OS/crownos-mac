@@ -182,6 +182,12 @@ configure_system() {
         printf '\n' >>/etc/pacman.conf
         cat -- "$repo_dir/pacman-crownos.conf" >>/etc/pacman.conf
     fi
+    if [[ -e /usr/share/pacman/keyrings/crownos.gpg ]]; then
+        # The signed repository stays unusable without this key. Never lower
+        # SigLevel to work around a failure here.
+        { pacman-key --init && pacman-key --populate crownos; } ||
+            echo "warning: the CrownOS update key is not trusted yet; run: pacman-key --populate crownos"
+    fi
     systemctl daemon-reload
 }
 

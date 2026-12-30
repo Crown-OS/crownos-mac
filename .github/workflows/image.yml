@@ -14,8 +14,14 @@
 # `packages.yml` applies the crownos-mac-patches repository before compiling
 # the workspace. This workflow layers those published packages into the image.
 #
+# These are testing images. release.yml makes the stable ones.
+#
 # Secrets:
-#   CROWNOS_CATALOG_KEY  base64 raw Ed25519 seed (scripts/make-catalog-key.py)
+#   CROWNOS_CATALOG_KEY       base64 raw Ed25519 seed (scripts/make-catalog-key.py)
+#   CROWNOS_SIGNING_KEY       armored key of packages@crownos.org, without a passphrase
+#   CROWNOS_REPOSITORY_TOKEN  token that can write releases on REPOSITORY_RELEASES
+# Without the last two, the image keeps the unsigned "packages" release as its
+# update repository.
 name: CrownOS image
 
 on:
@@ -85,20 +91,44 @@ jobs:
           scripts/fetch-aurora "$RUNNER_TEMP/aurora" '${{ steps.inputs.outputs.aurora_tag }}'
           mkdir -p "$RUNNER_TEMP/packages"
           gh release download '${{ steps.inputs.outputs.packages_tag }}' --dir "$RUNNER_TEMP/packages" \
-            --pattern '*.pkg.tar.*'
+            --pattern '*.pkg.tar.*' --pattern build.json
+
+      - name: Is there a signed update repository?
+        if: steps.inputs.outputs.build == 'true'
+        id: repository
+        env:
+          SIGNING_KEY: ${{ secrets.CROWNOS_SIGNING_KEY }}
+          REPOSITORY_TOKEN: ${{ secrets.CROWNOS_REPOSITORY_TOKEN }}
+        run: |
+          if [ -n "$SIGNING_KEY" ] && [ -n "$REPOSITORY_TOKEN" ] && [ -e "$RUNNER_TEMP/packages/build.json" ]; then
+            echo "channel=testing" >>"$GITHUB_OUTPUT"
+          else
+            echo "::warning::CROWNOS_SIGNING_KEY, CROWNOS_REPOSITORY_TOKEN or build.json is missing; this testing image gets unsigned updates"
+          fi
 
       - name: Collect the first-boot repository
         if: steps.inputs.outputs.build == 'true'
         run: |
           sudo scripts/export-root "$RUNNER_TEMP/aurora/aurora.env" aurora-root
           mkdir -p "$RUNNER_TEMP/repo"
-          docker run --rm --privileged -v "$PWD:/src:ro" -v "$RUNNER_TEMP/packages:/packages:ro" -v "$RUNNER_TEMP/repo:/repo" \
+          docker run --rm --privileged -e REPOSITORY_CHANNEL='${{ steps.repository.outputs.channel }}' \
+            -v "$PWD:/src:ro" -v "$RUNNER_TEMP/packages:/packages:ro" -v "$RUNNER_TEMP/repo:/repo" \
             aurora-root /src/scripts/collect-runtime /packages /repo
-          docker image rm aurora-root
+
+      - name: Publish the signed update repository
+        if: steps.repository.outputs.channel == 'testing'
+        env:
+          SIGNING_KEY: ${{ secrets.CROWNOS_SIGNING_KEY }}
+          GH_TOKEN: ${{ secrets.CROWNOS_REPOSITORY_TOKEN }}
+        run: |
+          eval "$(jq -r '@sh "export CROWNOS_RELEASE_VERSION=\(.version) CROWNOS_BUILD_ID=\(.iso_commit)"' "$RUNNER_TEMP/packages/build.json")"
+          scripts/sign-repository aurora-root "$RUNNER_TEMP/packages" "$RUNNER_TEMP/repo/crownos.list" testing
 
       - name: Layer the image
         if: steps.inputs.outputs.build == 'true'
-        run: sudo -E scripts/layer-image "$RUNNER_TEMP/aurora/aurora.env" "$RUNNER_TEMP/repo" out
+        run: |
+          docker image rm aurora-root
+          sudo -E scripts/layer-image "$RUNNER_TEMP/aurora/aurora.env" "$RUNNER_TEMP/repo" out
 
       - name: Sign the catalog
         if: steps.inputs.outputs.build == 'true'

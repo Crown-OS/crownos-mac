@@ -35,7 +35,7 @@ mkdir -p "$CARGO_TARGET_DIR" "$CARGO_HOME" "$RUSTUP_HOME"
 chown -R builder: "$workspace" "$CARGO_TARGET_DIR" "$CARGO_HOME" "$RUSTUP_HOME" "$out_dir"
 as_builder() {
     runuser -u builder -- env CARGO_TARGET_DIR="$CARGO_TARGET_DIR" CARGO_HOME="$CARGO_HOME" \
-        RUSTUP_HOME="$RUSTUP_HOME" PATH="$CARGO_HOME/bin:$PATH" PKGDEST="$out_dir" "$@"
+        RUSTUP_HOME="$RUSTUP_HOME" PATH="$CARGO_HOME/bin:$PATH" PKGDEST="$out_dir" PKGEXT=.pkg.tar.zst "$@"
 }
 
 mapfile -t skipped < <(read_list "$root_dir/config/skip-components.list")
