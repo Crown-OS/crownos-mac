@@ -72,7 +72,7 @@ A release installs `crownos-platform-apple-silicon`, which writes `/usr/lib/crow
 ```ini
 [crownos]
 SigLevel = Required DatabaseOptional
-Server = https://repo.crownos.org/apple-silicon/v<version>/$arch
+Server = https://download.crownos.org/repo/apple-silicon/v<version>/$arch
 ```
 
 A Mac with an older testing image keeps `SigLevel = Optional TrustAll` and the `packages` release. To

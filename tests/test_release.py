@@ -154,7 +154,7 @@ class UpdateRepositoryTest(unittest.TestCase):
     def test_a_channel_needs_signed_packages(self):
         conf = self.section("v1.2.3").stdout
         self.assertIn("SigLevel = Required DatabaseOptional\n", conf)
-        self.assertIn("Server = https://repo.crownos.org/apple-silicon/v1.2.3/$arch\n", conf)
+        self.assertIn("Server = https://download.crownos.org/repo/apple-silicon/v1.2.3/$arch\n", conf)
         self.assertNotIn("TrustAll", conf)
         self.assertNotEqual(self.section("v1.2.3/../x").returncode, 0)
 
