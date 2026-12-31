@@ -18,9 +18,7 @@ mkdir -p -- "$out_dir"
 out_dir=$(realpath -- "$out_dir")
 
 if [[ -z $tag ]]; then
-    tag=$(gh release list --repo "$AURORA_REPO" --limit 100 --json tagName,createdAt,isDraft \
-        --jq "[.[] | select(.isDraft | not) | select(.tagName | startswith(\"payload-$AURORA_PROFILE-\"))]
-              | sort_by(.createdAt) | last | .tagName // empty")
+    tag=$(latest_release "$AURORA_REPO" "payload-$AURORA_PROFILE-")
     [[ -n $tag ]] || die "no payload-$AURORA_PROFILE-* release on $AURORA_REPO"
 fi
 log "Aurora payload: $tag"

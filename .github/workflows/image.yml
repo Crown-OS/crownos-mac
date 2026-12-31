@@ -59,16 +59,15 @@ jobs:
 
       - name: Is there anything new?
         id: inputs
+        env:
+          AURORA_TAG: ${{ inputs.aurora-tag }}
         run: |
-          source config/crownos-mac.env
-          aurora_tag='${{ inputs.aurora-tag }}'
+          source scripts/lib.sh
+          aurora_tag=$AURORA_TAG
           if [ -z "$aurora_tag" ]; then
-            aurora_tag=$(gh release list --repo "$AURORA_REPO" --limit 100 --json tagName,createdAt,isDraft \
-              --jq "[.[] | select(.isDraft | not) | select(.tagName | startswith(\"payload-$AURORA_PROFILE-\"))]
-                    | sort_by(.createdAt) | last | .tagName // empty")
+            aurora_tag=$(latest_release "$AURORA_REPO" "payload-$AURORA_PROFILE-")
           fi
-          packages_tag=$(gh release list --limit 100 --json tagName,createdAt \
-            --jq '[.[] | select(.tagName | startswith("packages-"))] | sort_by(.createdAt) | last | .tagName // empty')
+          packages_tag=$(latest_release "$GITHUB_REPOSITORY" packages-)
           [ -n "$aurora_tag" ] || { echo "::error::no Aurora payload release"; exit 1; }
           [ -n "$packages_tag" ] || { echo "::notice::no CrownOS packages yet; run packages.yml"; echo "build=false" >>"$GITHUB_OUTPUT"; exit 0; }
           stamp="aurora=$aurora_tag packages=$packages_tag"
@@ -87,10 +86,13 @@ jobs:
 
       - name: Download the Aurora image and the CrownOS packages
         if: steps.inputs.outputs.build == 'true'
+        env:
+          AURORA_TAG: ${{ steps.inputs.outputs.aurora_tag }}
+          PACKAGES_TAG: ${{ steps.inputs.outputs.packages_tag }}
         run: |
-          scripts/fetch-aurora "$RUNNER_TEMP/aurora" '${{ steps.inputs.outputs.aurora_tag }}'
+          scripts/fetch-aurora "$RUNNER_TEMP/aurora" "$AURORA_TAG"
           mkdir -p "$RUNNER_TEMP/packages"
-          gh release download '${{ steps.inputs.outputs.packages_tag }}' --dir "$RUNNER_TEMP/packages" \
+          gh release download "$PACKAGES_TAG" --dir "$RUNNER_TEMP/packages" \
             --pattern '*.pkg.tar.*' --pattern build.json
 
       - name: Is there a signed update repository?
@@ -147,14 +149,19 @@ jobs:
 
       - name: Publish
         if: steps.inputs.outputs.build == 'true'
+        env:
+          AURORA_TAG: ${{ steps.inputs.outputs.aurora_tag }}
+          PACKAGES_TAG: ${{ steps.inputs.outputs.packages_tag }}
+          STAMP: ${{ steps.inputs.outputs.stamp }}
         run: |
           notes=$(printf 'CrownOS for Apple Silicon Macs, layered on Aurora %s with CrownOS %s.\nInstall it with the CrownOS Installer app.\n\nInputs: %s' \
-            '${{ steps.inputs.outputs.aurora_tag }}' '${{ steps.inputs.outputs.packages_tag }}' '${{ steps.inputs.outputs.stamp }}')
-          gh release create "image-$GITHUB_RUN_ID" --latest --title "CrownOS image $GITHUB_RUN_ID" --notes "$notes" out/*
+            "$AURORA_TAG" "$PACKAGES_TAG" "$STAMP")
+          python3 scripts/release_draft.py image "$notes"
 
       - name: Keep the three newest images
         if: steps.inputs.outputs.build == 'true'
         run: |
-          gh release list --limit 200 --json tagName,createdAt \
-            --jq '[.[] | select(.tagName | startswith("image-"))] | sort_by(.createdAt) | reverse | .[3:] | .[].tagName' |
+          gh release list --limit 200 --json tagName,publishedAt,isDraft \
+            --jq '[.[] | select(.isDraft == false and .publishedAt and (.tagName | startswith("image-")))]
+              | sort_by(.publishedAt) | reverse | .[3:] | .[].tagName' |
             while read -r tag; do gh release delete "$tag" --yes --cleanup-tag; done

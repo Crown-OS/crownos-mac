@@ -13,7 +13,8 @@ import subprocess
 import tempfile
 import tomllib
 import unittest
-from contextlib import chdir
+from contextlib import chdir, redirect_stdout
+from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
 
@@ -84,6 +85,52 @@ class ReleaseDraftTest(TemporaryDirectoryTest):
         with self.assertRaises(ValueError):
             release_draft.run("upload")
         self.assertFalse(self.published)
+
+    def test_image_retries_the_same_draft_and_recognizes_a_lost_response(self):
+        for published in (False, True):
+            with self.subTest(published=published), patch.object(subprocess, "run") as upload, \
+                    patch.object(release_draft.time, "sleep") as sleep:
+                self.draft.update(tag_name="draft-image-9-2", draft=True)
+                self.published.clear()
+
+                def fail_once(path, *args):
+                    result = self.api(path, *args)
+                    if "PATCH" in args and len(self.published) == 1:
+                        if published:
+                            self.draft.update(tag_name="image-9", draft=False)
+                        raise subprocess.CalledProcessError(1, "gh api")
+                    return result
+
+                with patch.object(release_draft, "api", side_effect=fail_once), redirect_stdout(StringIO()):
+                    release_draft.publish_image("Inputs: test")
+                upload.assert_called_once()
+                self.assertEqual(upload.call_args.args[0][3], "draft-image-9-2")
+                sleep.assert_called_once_with(10)
+                self.assertEqual(len(self.published), 1 if published else 2)
+                for path, args in self.published:
+                    self.assertEqual(path, "releases/42")
+                    self.assertIn("tag_name=image-9", args)
+                    self.assertIn("make_latest=true", args)
+
+    def test_image_refuses_a_different_draft_or_damaged_upload(self):
+        self.draft["tag_name"] = "draft-image-9-2"
+        for item, change in [(self.draft, {"target_commitish": "another"}), (self.draft, {"tag_name": "draft-image-9-1"}),
+                             (self.asset, {"digest": "wrong"})]:
+            with patch.dict(item, change), patch.object(subprocess, "run"), self.assertRaises(ValueError):
+                release_draft.publish_image("Inputs: test")
+        self.assertFalse(self.published)
+
+
+@unittest.skipUnless(shutil.which("jq"), "needs jq")
+class ReleaseSelectionTest(unittest.TestCase):
+    def test_publication_order_wins_when_releases_share_a_commit(self):
+        releases = [{"tagName": tag, "isDraft": draft, "createdAt": "2026-12-27", "publishedAt": date}
+                    for tag, draft, date in [("packages-3", True, None), ("image-4", False, "2026-12-31"),
+                                             ("packages-2", False, "2026-12-30"), ("packages-1", False, "2026-12-27")]]
+        result = subprocess.check_output(
+            ["bash", "-c", 'source "$1"; gh() { cat; }; latest_release repo packages-', "-", SCRIPTS / "lib.sh"],
+            input=json.dumps(releases), text=True)
+        self.assertEqual(result.strip(), "packages-2")
 
 
 class ReleaseLockTest(TemporaryDirectoryTest):

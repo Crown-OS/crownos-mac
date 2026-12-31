@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# Run after the Mac patches, before compiling the workspace. The signing job
+# needs to be able to fetch the ISO commit recorded in build.json. The local
+# commits created by git am exist only on the package runner.
+set -euo pipefail
+# shellcheck source=../config/crownos-mac.env
+source "$(dirname -- "${BASH_SOURCE[0]}")/../config/crownos-mac.env"
+root=$(realpath -- "${1:?usage: prepare-crownos-iso ISO_DIR WORKSPACE_PIN}")
+pin=${2:?}
+cd "$root"
+patched=$(git rev-parse HEAD)
+base=$pin
+
+if [[ $pin == "${CROWNOS_ISO_LEGACY_PIN:-}" ]]; then
+    base=${CROWNOS_ISO_PLATFORM_PIN:?}
+    echo "Using crownos-iso $base for Apple Silicon packaging (workspace pin $pin)"
+fi
+if [[ $(git rev-parse --is-shallow-repository) == true ]]; then
+    git fetch --quiet --unshallow
+fi
+git fetch --quiet --tags origin "$base"
+git switch --quiet --detach "$base"
+for file in "packages/platforms/$CROWNOS_PLATFORM/platform.list" packaging/crownos-{base,platform,keyring,release}/PKGBUILD; do
+    [[ -f $file ]] || { echo "::error::crownos-iso $base lacks $file"; exit 1; }
+done
+version=$(
+    unset GITHUB_REF_TYPE GITHUB_REF_NAME
+    # shellcheck source=/dev/null
+    source "$root/scripts/lib.sh"
+    iso_version
+)
+if [[ $base == "$pin" ]]; then
+    git switch --quiet --detach "$patched"
+elif [[ $patched != "$pin" ]]; then
+    # Replay the Mac fixes against the split packages. The old camera patch
+    # adds generic linux-headers to system.list. Aurora supplies its own kernel
+    # and headers, and the split moved kernel selection out of that file.
+    git format-patch --stdout --full-index "$pin..$patched" -- . ':(exclude)packages/system.list' |
+        git -c user.name=crownos-mac -c user.email=crownos-mac@localhost am --3way
+fi
+{
+    echo "CROWNOS_RELEASE_VERSION=$version"
+    echo "CROWNOS_BUILD_ID=$base"
+} >>"${GITHUB_ENV:?}"

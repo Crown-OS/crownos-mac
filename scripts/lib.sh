@@ -30,6 +30,14 @@ read_list() {
     grep -Ev '^[[:space:]]*(#|$)' "$1"
 }
 
+# Releases built from the same commit can share createdAt for days. Only
+# published releases are usable, including the packages-* prereleases.
+latest_release() {
+    gh release list --repo "$1" --limit 100 --json tagName,publishedAt,isDraft |
+        jq -r --arg prefix "$2" '[.[] | select(.isDraft == false and .publishedAt and (.tagName | startswith($prefix)))]
+            | max_by(.publishedAt) | .tagName // empty'
+}
+
 # Prints the [crownos] section for the update repository CHANNEL of installed
 # Macs. An empty CHANNEL selects the unsigned rolling release of testing images.
 update_repository_conf() {

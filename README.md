@@ -30,7 +30,10 @@ image in place.
    CrownOS workspace (`Crown-OS/crownos`, `main`, all submodules), then compiles every component
    for aarch64 inside the root filesystem of the newest Aurora image, so the binaries link against
    the same libraries the Mac runs. Makes one pacman package per component (as the CrownOS
-   release CI does) plus a Mac `crownos-base` (no x86 drivers, no rEFInd/snapper boot recovery).
+   release CI does) plus `crownos-base`, `crownos-platform-apple-silicon`, `crownos-keyring` and
+   `crownos-release`. For the old `crownos-iso` pin listed in `config/crownos-mac.env`, the build
+   replays the Mac patches on the first revision with Apple Silicon packages. Aurora supplies
+   the kernel and headers. `build.json` records the upstream ISO commit and the Mac patches commit.
    Publishes them as the prerelease `packages-<run id>` and the rolling `packages` release, which
    is also the `[crownos]` update repository of installed Macs.
 2. **CrownOS image** (`.github/workflows/image.yml`, hourly; acts only when Aurora or the packages

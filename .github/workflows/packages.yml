@@ -22,6 +22,8 @@ on:
       - config/**
       - scripts/build-crownos*
       - scripts/prepare-build-root
+      - scripts/prepare-crownos-iso
+      - scripts/lib.sh
       - scripts/export-root
       - scripts/fetch-aurora
       - .github/workflows/packages.yml
@@ -57,10 +59,8 @@ jobs:
       # already imported as aurora-root:<tag> is not downloaded again.
       - name: Download and import the newest Aurora image
         run: |
-          source config/crownos-mac.env
-          tag=$(gh release list --repo "$AURORA_REPO" --limit 100 --json tagName,createdAt,isDraft \
-            --jq "[.[] | select(.isDraft | not) | select(.tagName | startswith(\"payload-$AURORA_PROFILE-\"))]
-                  | sort_by(.createdAt) | last | .tagName // empty")
+          source scripts/lib.sh
+          tag=$(latest_release "$AURORA_REPO" "payload-$AURORA_PROFILE-")
           [ -n "$tag" ] || { echo "::error::no Aurora payload release"; exit 1; }
           if docker image inspect "aurora-root:$tag" >/dev/null 2>&1; then
             echo "aurora-root:$tag is already imported"
@@ -82,32 +82,30 @@ jobs:
           echo "CROWNOS_WORKSPACE_REF=$CROWNOS_WORKSPACE_REF" >>"$GITHUB_ENV"
           git clone --branch "$CROWNOS_WORKSPACE_REF" --depth 1 --recurse-submodules --shallow-submodules \
             "$CROWNOS_WORKSPACE" "$RUNNER_TEMP/crownos"
+          # The container changes ownership of the workspace during compilation.
+          workspace_commit=$(git -C "$RUNNER_TEMP/crownos" rev-parse HEAD)
+          echo "CROWNOS_WORKSPACE_COMMIT=$workspace_commit" >>"$GITHUB_ENV"
           git clone --depth 1 "https://github.com/$CROWNOS_MAC_PATCHES_REPO.git" \
             "$RUNNER_TEMP/crownos-mac-patches"
+          root=$RUNNER_TEMP/crownos/crownos-iso
+          iso_pin=$(git -C "$root" rev-parse HEAD)
           "$RUNNER_TEMP/crownos-mac-patches/crownos-mac-fixes/apply.sh" "$RUNNER_TEMP/crownos"
           # Optional component overrides may replace a patch-applied component.
-          grep -vE '^\s*(#|$)' config/component-overrides.list | while read -r name url branch; do
+          while read -r name url branch; do
             [ -d "$RUNNER_TEMP/crownos/$name" ] || { echo "::error::no component $name to override"; exit 1; }
             rm -rf "${RUNNER_TEMP:?}/crownos/${name:?}"
             git clone --branch "$branch" --depth 1 --recurse-submodules --shallow-submodules \
               "$url" "$RUNNER_TEMP/crownos/$name"
+            if [ "$name" = crownos-iso ]; then iso_pin=$(git -C "$root" rev-parse HEAD); fi
             echo "override: $name from $url $branch at $(git -C "$RUNNER_TEMP/crownos/$name" rev-parse --short HEAD)"
-          done
+          done < <(grep -vE '^\s*(#|$)' config/component-overrides.list)
+          scripts/prepare-crownos-iso "$root" "$iso_pin"
           {
             git -C "$RUNNER_TEMP/crownos" submodule status
             grep -vE '^\s*(#|$)' config/component-overrides.list | while read -r name url branch; do
               echo "override $(git -C "$RUNNER_TEMP/crownos/$name" rev-parse HEAD) $name ($url $branch)"
             done
           } | tee "$RUNNER_TEMP/crownos-submodules.txt"
-          # crownos-release records the crownos-iso version, which comes from its tags.
-          root=$RUNNER_TEMP/crownos/crownos-iso
-          [ "$(git -C "$root" rev-parse --is-shallow-repository)" = false ] || git -C "$root" fetch --quiet --unshallow
-          git -C "$root" fetch --quiet --tags
-          version=$(unset GITHUB_REF_TYPE GITHUB_REF_NAME; source "$root/scripts/lib.sh"; iso_version)
-          {
-            echo "CROWNOS_RELEASE_VERSION=$version"
-            echo "CROWNOS_BUILD_ID=$(git -C "$root" rev-parse HEAD)"
-          } >>"$GITHUB_ENV"
 
       # A self-hosted runner keeps its cargo cache on disk between jobs instead,
       # so it never uploads gigabytes over a home connection.
@@ -148,7 +146,7 @@ jobs:
             notes+=$'\n\nNot built: '"$(paste -sd' ' out/packages/failed-components.txt)"
           # scripts/release_lock.py pins a release to these two files.
           jq -n --arg aurora_tag "$AURORA_TAG" --arg version "$CROWNOS_RELEASE_VERSION" --arg iso_commit "$CROWNOS_BUILD_ID" \
-            --arg workspace_commit "$(git -C "$RUNNER_TEMP/crownos" rev-parse HEAD)" \
+            --arg workspace_commit "$CROWNOS_WORKSPACE_COMMIT" \
             --arg patches_commit "$(git -C "$RUNNER_TEMP/crownos-mac-patches" rev-parse HEAD)" \
             '$ARGS.named' >out/packages/build.json
           (cd out/packages && sha256sum -- * >"$RUNNER_TEMP/SHA256SUMS" && mv "$RUNNER_TEMP/SHA256SUMS" .)

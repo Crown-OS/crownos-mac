@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 
 
 def api(path, *args):
@@ -31,6 +32,42 @@ def verify_files(release_id, files):
         raise ValueError("draft files differ from the local build")
 
 
+def upload_draft(staging, commit, title, notes, files):
+    draft = api("releases", "-X", "POST", "-F", "draft=true", "-f", f"tag_name={staging}",
+                "-f", f"target_commitish={commit}", "-f", f"name={title}", "-f", f"body={notes}")
+    release_id = int(draft["id"])
+    subprocess.run(["gh", "release", "upload", staging, *files], check=True)
+    verify_files(release_id, files)
+    return release_id
+
+
+def publish_image(notes):
+    """Retry finalizing the same verified testing image without re-uploading it."""
+    run_id = os.environ["GITHUB_RUN_ID"]
+    commit = os.environ["GITHUB_SHA"]
+    tag = f"image-{run_id}"
+    staging = f"draft-{tag}-{os.environ['GITHUB_RUN_ATTEMPT']}"
+    release_id = upload_draft(staging, commit, f"CrownOS image {run_id}", notes, sorted(Path("out").iterdir()))
+    endpoint = f"releases/{release_id}"
+    for delay in (10, 30, 60, None):
+        try:
+            # A 5xx may arrive after GitHub has already published the release.
+            release = api(endpoint)
+            if release["target_commitish"] != commit:
+                raise ValueError("image release points to another commit")
+            if not release["draft"] and release["tag_name"] == tag:
+                return
+            if not release["draft"] or release["tag_name"] != staging:
+                raise ValueError("image draft does not belong to this workflow attempt")
+            api(endpoint, "-X", "PATCH", "-f", f"tag_name={tag}", "-F", "draft=false", "-f", "make_latest=true")
+            return
+        except subprocess.CalledProcessError:
+            if delay is None:
+                raise
+            print(f"::warning::Could not confirm publication of {tag}. Rechecking release {release_id}.", flush=True)
+            time.sleep(delay)
+
+
 def run(phase):
     tag = os.environ["GITHUB_REF_NAME"]
     commit = os.environ["GITHUB_SHA"]
@@ -42,12 +79,8 @@ def run(phase):
         raise ValueError(f"{tag} already has a release or draft. Inspect it before retrying.")
     files = sorted(Path("out").iterdir())
     if phase == "upload":
-        draft = api("releases", "-X", "POST", "-F", "draft=true", "-f", f"tag_name={staging}",
-                    "-f", f"target_commitish={commit}", "-f", f"name=CrownOS {version} for Apple silicon Macs",
-                    "-f", "body=Install with the CrownOS Installer app. See release-lock.json for supported models.")
-        release_id = int(draft["id"])
-        subprocess.run(["gh", "release", "upload", staging, *files], check=True)
-        verify_files(release_id, files)
+        release_id = upload_draft(staging, commit, f"CrownOS {version} for Apple silicon Macs",
+                                  "Install with the CrownOS Installer app. See release-lock.json for supported models.", files)
         with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
             print(f"release_id={release_id}", file=output)
     elif phase == "publish":
@@ -63,4 +96,7 @@ def run(phase):
 
 
 if __name__ == "__main__":
-    run(sys.argv[1])
+    if sys.argv[1] == "image":
+        publish_image(sys.argv[2])
+    else:
+        run(sys.argv[1])
